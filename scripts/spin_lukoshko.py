@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import sys
@@ -42,6 +43,9 @@ POLL = 1.5
 # варианты предобработки кнопки: (upscale, threshold)
 BAND_VARIANTS = ((3, 150), (2, None))
 
+DONE_RE = re.compile(r"(попыт\w*\s+на\s+сегодня|попыт\w*\s+законч|закончил\w*\s+попыт)", re.I)
+RETURN_RE = re.compile(r"(вернуться|вернутся|закрыть|понятно|продолжить|к лукошку)", re.I)
+IDENT = re.compile(r"^[a-z0-9_.\-]{3,}$", re.I)     # имена картинок/иконок
 CHROME = (
     "морковск", "подробнее о призе", "поймать", "поделиться", "закрыть",
     "условия", "скидка действует", "морковки", "home", "перейти вверх",
@@ -86,26 +90,76 @@ def parse_label(text: str) -> int | None:
     return 0 if FREE_RE.search(low) else None
 
 
+def ocr_regions(img):
+    """Области для OCR: жёлтые полосы + низ экрана (вёрстка бывает разной)."""
+    w, h = img.size
+    for cy, bh in yellow_bands(img, min_h=50):
+        top, bottom = max(0, cy - bh // 2 - 14), min(h, cy + bh // 2 + 14)
+        yield img.crop((0, top, w, bottom)), top, "ocr-band"
+    top = int(h * 0.62)
+    yield img.crop((0, top, w, h)), top, "ocr-bottom"
+
+
 def read_button(img) -> dict | None:
     """Найти кнопку спинов по тексту. Возвращает {text, cost, x, y, src}."""
-    w, h = img.size
-    # 1) жёлтые полосы — режем по ним и читаем надпись построчно (psm 7)
-    for cy, bh in yellow_bands(img, min_h=60):
-        top, bottom = max(0, cy - bh // 2 - 12), min(h, cy + bh // 2 + 12)
-        crop = img.crop((0, top, w, bottom))
+    w, _ = img.size
+    for crop, offset, src in ocr_regions(img):
         for up, th in BAND_VARIANTS:
-            for line in ocr.ocr_lines(crop, psm=7, upscale=up, threshold=th):
+            for line in ocr.ocr_lines(crop, psm=7 if src == "ocr-band" else 6,
+                                      upscale=up, threshold=th):
                 cost = parse_label(line.text)
                 if cost is not None:
                     return {"text": line.text.strip(), "cost": cost,
                             "x": min(max(line.cx, 40), w - 40),
-                            "y": top + line.cy, "src": "ocr-band"}
-    # 2) если полосы не дали текста — читаем экран целиком
-    for line in ocr.ocr_best(img, psm=6):
-        cost = parse_label(line.text)
-        if cost is not None:
-            return {"text": line.text.strip(), "cost": cost,
-                    "x": line.cx, "y": line.cy, "src": "ocr-screen"}
+                            "y": offset + line.cy, "src": src}
+    return None
+
+
+def attempts_over(img) -> bool:
+    """Экран «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — спины на сегодня исчерпаны."""
+    w, h = img.size
+    crop = img.crop((0, int(h * 0.10), w, int(h * 0.40)))
+    text = " ".join(l.text for l in ocr.ocr_best(crop, psm=6))
+    return bool(DONE_RE.search(text))
+
+
+def read_return(img, ui=None) -> dict | None:
+    """Кнопка «ВЕРНУТЬСЯ В ЛУКОШКО» / «ЗАКРЫТЬ» на промежуточных экранах."""
+    if ui is not None and not ui.stale:
+        for word in ("вернуться", "закрыть", "понятно", "продолжить"):
+            node = ui.find_button(word)
+            if node:
+                return {"text": node.text.strip(), "x": node.center[0],
+                        "y": node.center[1], "src": "a11y"}
+    for crop, offset, src in ocr_regions(img):
+        for line in ocr.ocr_lines(crop, psm=7 if src == "ocr-band" else 6,
+                                  upscale=2, threshold=None):
+            if RETURN_RE.search(line.text) and 3 <= len(line.text.strip()) <= 40:
+                return {"text": line.text.strip(), "x": line.cx,
+                        "y": offset + line.cy, "src": src}
+    return None
+
+
+def merge_button(ocr_btn: dict | None, a11y_btn: dict | None) -> dict | None:
+    """Цена: доверяем a11y, если он её видит (OCR путает 7 и 74 из-за иконки 🥕).
+
+    Позиция: берём из OCR (вёрстка может меняться), иначе из a11y.
+    """
+    if ocr_btn and a11y_btn:
+        out = dict(ocr_btn)
+        out["cost_ocr"] = ocr_btn["cost"]
+        out["cost"] = a11y_btn["cost"]
+        out["cost_src"] = "a11y"
+        if ocr_btn["cost"] != a11y_btn["cost"]:
+            out["text"] = f"{ocr_btn['text']} / a11y: {a11y_btn['text']}"
+        return out
+    if a11y_btn:
+        return dict(a11y_btn, cost_src="a11y")
+    if ocr_btn:
+        cost = ocr_btn["cost"]
+        if cost > 50:            # явно мусор OCR, а не цена спина
+            return dict(ocr_btn, cost=None, cost_src="ocr-untrusted")
+        return dict(ocr_btn, cost=cost, cost_src="ocr")
     return None
 
 
@@ -123,18 +177,22 @@ def read_button_a11y(ui) -> dict | None:
             "x": node.center[0], "y": node.center[1], "src": "a11y"}
 
 
-def find_spin_button(game, img=None) -> dict | None:
+def read_state(game, img=None):
+    """Один проход: картинка + a11y → (img, кнопка) с уточнённой ценой."""
     img = img or screenshot()
-    btn = read_button(img)
-    if btn:
-        return btn
-    game.ui.refresh()
-    return read_button_a11y(game.ui)
+    game.ui.refresh(retries=1)
+    a11y_btn = read_button_a11y(game.ui)
+    return img, merge_button(read_button(img), a11y_btn)
 
 
-def prize_title(game, img=None) -> str:
+def find_spin_button(game, img=None) -> dict | None:
+    return read_state(game, img)[1]
+
+
+def prize_title(game, img=None, refresh: bool = True) -> str:
     """Название приза: сначала a11y, иначе OCR верхней части экрана."""
-    game.ui.refresh()
+    if refresh:
+        game.ui.refresh()
     if not game.ui.stale:
         cands = []
         for n in game.ui.nodes:
@@ -143,6 +201,8 @@ def prize_title(game, img=None) -> str:
             text = n.text.strip()
             low = text.lower()
             if len(text) < 6 or any(c in low for c in CHROME):
+                continue
+            if IDENT.match(text):        # curaprox_1, kitfort_7 — это не приз
                 continue
             cands.append((n.center[1], text))
         if cands:
@@ -158,21 +218,32 @@ def prize_title(game, img=None) -> str:
     return "?"
 
 
-def wait_spin_done(game, timeout: float = SPIN_TIMEOUT) -> str:
-    """Дождаться конца вращения: 'prize' | 'button' | 'timeout'."""
+def frame_sig(img) -> str:
+    return hashlib.md5(img.convert("L").resize((48, 106)).tobytes()).hexdigest()
+
+
+def wait_spin_done(timeout: float = 45.0):
+    """Ждать, пока кнопка «ПОЙМАТЬ …» исчезнет и появится снова.
+
+    Экран Лукошка постоянно анимирован (блики, «shine», «stars»), поэтому
+    «попиксельная стабильность» не наступает никогда — ориентируемся на
+    текст кнопки: во время вращения её нет, на экране приза она снова есть.
+
+    Возвращает (кадр | None, секунды). None — вращение не началось.
+    """
     t0 = time.time()
-    stable, last = 0, None
+    started = False
     while time.time() - t0 < timeout:
-        time.sleep(POLL)
+        time.sleep(0.6)
         img = screenshot()
-        game.ui.refresh()
-        a11y = read_button_a11y(game.ui)
-        seen = "prize" if a11y else ("button" if read_button(img) else "spin")
-        stable = stable + 1 if seen == last else 0
-        last = seen
-        if seen != "spin" and stable >= 1:
-            return seen
-    return "timeout"
+        btn = read_button(img)
+        if btn is None:
+            started = True
+        elif started:
+            return img, time.time() - t0
+        elif time.time() - t0 > 8.0:
+            return None, time.time() - t0     # кнопка на месте — тап не сработал
+    return None, time.time() - t0
 
 
 def on_tasks_list(ui) -> bool:
@@ -181,27 +252,45 @@ def on_tasks_list(ui) -> bool:
 
 
 def find_tile(img, name: str = "лукошко"):
-    """Плитка по OCR: ищем строку с нужным названием."""
+    """Плитка по OCR: подпись плитки целиком («Лукошко»), а не фраза с этим словом.
+
+    Иначе под фильтр попадает кнопка «ВЕРНУТЬСЯ В ЛУКОШКО» (проверено на экране приза).
+    """
+    rx = re.compile(rf"^\W*{re.escape(name)}\W*$", re.I)
     for line in ocr.ocr_best(img, psm=11):
-        if name in line.text.lower() and 40 < line.h < 200:
+        if rx.match(line.text.strip()) and 40 < line.h < 200:
             return line
     return None
 
 
 def game_main_screen(img) -> bool:
-    """Главный экран «Морковска»: жёлтая кнопка билета (h 40…120)."""
-    return any(40 <= h <= 120 for _, h in yellow_bands(img))
+    """Главный экран «Морковска»: одна широкая жёлтая кнопка (h 40…120) в середине.
+
+    На экране «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» тоже есть узкие жёлтые
+    кнопки, поэтому дополнительно проверяем, что это не он.
+    """
+    if attempts_over(img):
+        return False
+    return any(40 <= h <= 120 and 1150 <= cy <= 1900 for cy, h in yellow_bands(img))
 
 
 def ensure_lukoshko(game, attempts: int = 4) -> bool:
     """Довести до экрана Лукошка: плитку ищем по OCR, координаты — последний резерв."""
     for _ in range(attempts):
         img = screenshot()
+        if attempts_over(img):
+            game.log("• «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — крутить сегодня больше нельзя")
+            return False
         if find_spin_button(game, img):
             return True
         game.ui.refresh()
         if on_tasks_list(game.ui):
             game.ui.back(wait=2)
+            continue
+        back = read_return(img, game.ui)
+        if back:
+            game.log(f"• промежуточный экран: жму «{back['text'][:28]}» ({back['src']})")
+            game.ui.tap(back["x"], back["y"], wait=2.5)
             continue
         tile = find_tile(img, "лукошко")
         if tile:
@@ -235,6 +324,10 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             "работаю по a11y, координаты кнопок не использую")
     log(f"• free_spin_used_on={state.get('free_spin_used_on')} (сегодня {today()})")
 
+    if attempts_over(screenshot()):
+        log("• «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — крутить больше нечего")
+        return 0
+
     if not find_spin_button(game):
         if not goto:
             log("• кнопки спинов не видно (нужен --goto или откройте Лукошко вручную)")
@@ -245,14 +338,30 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             return 2
 
     spins = spent = 0
-    for i in range(1, max_spins + 1):
+    returns = 0
+    steps = max_spins * 3 + 3
+    for step in range(1, steps + 1):
+        if spins >= max_spins:
+            break
+        i = spins + 1
+        t0 = time.time()
         game.ui.wake()
-        btn = find_spin_button(game)
+        img, btn = read_state(game)
         if not btn:
+            back = read_return(img, game.ui)
+            if back and returns < 3:
+                returns += 1
+                log(f"• промежуточный экран: жму «{back['text'][:28]}» ({back['src']})")
+                game.ui.tap(back["x"], back["y"], wait=2.5)
+                continue
             log("• кнопки «ПОЙМАТЬ …» не нашлось — стоп (ничего не нажимаю)")
             break
         cost = btn["cost"]
-        log(f"• спин #{i}: «{btn['text'][:32]}» ({btn['src']}) @ ({btn['x']},{btn['y']}), цена {cost} 🥕")
+        if cost is None:
+            log(f"• цену не разобрали («{btn['text'][:40]}») — не рискую нажимать")
+            break
+        log(f"• спин #{i}: «{btn['text'][:40]}» ({btn['src']}/{btn['cost_src']}) "
+            f"@ ({btn['x']},{btn['y']}), цена {cost} 🥕")
 
         if free_only and cost > 0:
             log("• --free-only: платные спины не крутим — стоп")
@@ -265,9 +374,10 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             break
 
         game.ui.tap(btn["x"], btn["y"], wait=1.0)
-        res = wait_spin_done(game)
-        if res == "timeout":
-            log("• колесо не остановилось за отведённое время — стоп")
+        frame, waited = wait_spin_done()
+        if frame is None:
+            log(f"• вращение не началось за {waited:.1f} с — стоп "
+                f"(тап не сработал или морковок не хватает)")
             break
 
         spins += 1
@@ -276,19 +386,20 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             state["free_spin_used_on"] = today()
             free_used = True
 
-        prize = "?"
-        if res == "prize":
-            prize = prize_title(game)
-            nxt = find_spin_button(game)
-            if nxt:
-                state["spin_price"] = nxt["cost"]
-            log(f"   выпало: «{prize[:60]}»")
-        else:
-            log("   приз не прочитан (экран вернулся к колесу)")
+        _, nxt = read_state(game, frame)
+        prize = prize_title(game, frame, refresh=False)
+        if nxt and nxt.get("cost") is not None and nxt.get("cost_src") == "a11y":
+            state["spin_price"] = nxt["cost"]
+        log(f"   выпало: «{prize[:60]}»  ({time.time() - t0:.1f} с)")
 
         state.setdefault("prizes", []).append({"date": today(), "title": prize, "cost": cost})
         state["spins_total"] = int(state.get("spins_total", 0)) + 1
         save_state(state)
+
+        img_after = screenshot()
+        if attempts_over(img_after):
+            log("• «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — завершаю")
+            break
 
     log(f"• спинов сделано: {spins}, потрачено морковок: {spent}")
     return 0

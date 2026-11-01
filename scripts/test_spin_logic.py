@@ -100,6 +100,41 @@ def test_parse_label_tolerates_ocr_noise():
     print("ok: разбор надписи кнопки, терпимость к мусору OCR")
 
 
+def test_attempts_over_screen():
+    """Экран «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» распознаётся, и это не главный экран."""
+    if not ocr.available():
+        print("skip: OCR недоступен")
+        return
+    img = Image.new("RGB", (1080, 2400), BG)
+    d = ImageDraw.Draw(img)
+    f_big = ImageFont.truetype(FONT, 64)
+    f_btn = ImageFont.truetype(FONT, 56)
+    for text, y in (("ПОПЫТКИ НА", 422), ("СЕГОДНЯ", 518), ("ЗАКОНЧИЛИСЬ", 602)):
+        w = d.textlength(text, font=f_big)
+        d.text(((1080 - w) / 2, y - 40), text, font=f_big, fill=(255, 255, 255))
+    d.rectangle([36, 1933 - 30, 1044, 1933 + 30], fill=YELLOW)
+    d.rectangle([36, 2018 - 47, 1044, 2018 + 47], fill=YELLOW)
+    w = d.textlength("ПЕРЕЙТИ К ФОРТУНАТЕ", font=f_btn)
+    d.text(((1080 - w) / 2, 1990), "ПЕРЕЙТИ К ФОРТУНАТЕ", font=f_btn, fill=(38, 28, 8))
+    assert sl.attempts_over(img), "экран «попытки закончились» не распознан"
+    assert not sl.game_main_screen(img), "экран «попытки закончились» принят за главный"
+    print("ok: «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» распознаётся и не путается с главным экраном")
+
+
+def test_tile_exact_match():
+    """«ВЕРНУТЬСЯ В ЛУКОШКО» — не плитка «Лукошко»."""
+    if not ocr.available():
+        print("skip: OCR недоступен")
+        return
+    img = Image.new("RGB", (1080, 2400), BG)
+    d = ImageDraw.Draw(img)
+    f = ImageFont.truetype(FONT, 56)
+    w = d.textlength("ВЕРНУТЬСЯ В ЛУКОШКО", font=f)
+    d.text(((1080 - w) / 2, 2050), "ВЕРНУТЬСЯ В ЛУКОШКО", font=f, fill=(255, 255, 255))
+    assert sl.find_tile(img) is None, sl.find_tile(img)
+    print("ok: плитка ищется по точному названию, «ВЕРНУТЬСЯ В ЛУКОШКО» не подходит")
+
+
 def test_prize_label_not_confused_with_button():
     """Строка таймера «…поймать через 00:35» не должна считаться кнопкой."""
     assert sl.parse_label("Бесплатный приз можно поймать через 00:35:08") is None
@@ -113,4 +148,6 @@ if __name__ == "__main__":
     test_position_does_not_matter()
     test_ticket_button_not_pressed()
     test_free_and_paid()
+    test_attempts_over_screen()
+    test_tile_exact_match()
     print("все тесты прошли")

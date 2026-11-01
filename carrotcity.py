@@ -203,7 +203,14 @@ class Ui:
 
     @property
     def spinning(self) -> bool:
-        return self.WHEEL_MARKER in self._xml
+        """Идёт ли анимация колеса.
+
+        Элементы left-hand/right-hand в дереве присутствуют ВСЕГДА, но вне
+        анимации у них нулевые bounds — поэтому смотрим на видимость.
+        """
+        return any(
+            self.WHEEL_MARKER in n.label.lower() and n.visible for n in self._nodes
+        )
 
     def has(self, *keys: str) -> bool:
         low = self._xml.lower()
@@ -233,15 +240,25 @@ class Ui:
             return max(found, key=lambda n: n.h)
         return found[0]
 
-    def find_button(self, *keys: str) -> Node | None:
-        """Кнопка с текстом; берём самую высокую — в дереве бывают дубли 2px."""
-        cands = [
-            n
-            for n in self._nodes
-            if n.h > 60
-            and n.text.strip()
-            and all(k.lower() in n.text.lower() for k in keys)
-        ]
+    def find_button(self, *keys: str, startswith: bool = False) -> Node | None:
+        """Кнопка с текстом; берём самую высокую — в дереве бывают дубли 2px.
+
+        startswith=True нужен для кнопок спинов: иначе под фильтр «ПОЙМАТЬ»
+        попадает подпись таймера «Бесплатный приз можно поймать через …».
+        """
+        cands = []
+        for n in self._nodes:
+            if n.h <= 60 or not n.text.strip():
+                continue
+            low = n.text.lower()
+            if startswith:
+                if not low.startswith(keys[0].lower()):
+                    continue
+                if not all(k.lower() in low for k in keys):
+                    continue
+            elif not all(k.lower() in low for k in keys):
+                continue
+            cands.append(n)
         return max(cands, key=lambda n: n.h) if cands else None
 
     def balance(self) -> int | None:
@@ -632,7 +649,7 @@ class CarrotCity:
             self.ui.refresh()
 
             bal = self.ui.balance()
-            btn = self.ui.find_button("ПОЙМАТЬ")
+            btn = self.ui.find_button("ПОЙМАТЬ", startswith=True)
             if not btn:
                 self.log("• кнопки «ПОЙМАТЬ» нет — спины закончились")
                 break
@@ -722,7 +739,7 @@ class CarrotCity:
         print(f"баланс морковок: {bal if bal is not None else 'не виден на этом экране'}")
         if self.ui.spinning:
             print("колесо: крутится")
-        btn = self.ui.find_button("ПОЙМАТЬ")
+        btn = self.ui.find_button("ПОЙМАТЬ", startswith=True)
         if btn:
             print(f"кнопка: «{btn.text}» {btn.center}")
         texts = [n.text for n in self.ui.nodes if n.visible and len(n.text) > 5][:8]

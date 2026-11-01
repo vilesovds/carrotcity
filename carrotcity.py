@@ -1,0 +1,815 @@
+#!/usr/bin/env python3
+"""
+carrotcity — автоматизация игры «Морковск» в приложении Ozon (Android, adb).
+
+Что умеет:
+  status  — показать, что на экране, баланс морковок и доступные кнопки
+  nav     — довести приложение до экрана «Лукошко с призами»
+  tasks   — забрать ежедневный бонус и выполнить задания «Посетите раздел …»
+  spin    — крутить «Лукошко»: 1 бесплатный спин + платные по 7 морковок
+  all     — tasks + spin
+
+Требования: adb в PATH, подключённый по USB телефон с включённой отладкой.
+Никаких сторонних pip-пакетов. Подробности и грабли — в AGENTS.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+APP_PACKAGE = "ru.ozon.app.android"
+APP_ACTIVITY = f"{APP_PACKAGE}/.ui.start.AppHostActivity"
+STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
+
+# --- adb --------------------------------------------------------------------
+
+
+def adb(*args: str, binary: bool = False, timeout: int = 60):
+    cmd = ["adb", *args]
+    res = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    if binary:
+        return res.stdout
+    return res.stdout.decode("utf-8", "replace")
+
+
+def devices() -> list[str]:
+    out = adb("devices")
+    return [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("device")]
+
+
+def screen_size() -> tuple[int, int]:
+    out = adb("shell", "wm", "size")
+    m = re.search(r"(\d+)x(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
+
+
+class Node:
+    __slots__ = ("text", "desc", "cls", "clickable", "enabled", "x1", "y1", "x2", "y2")
+
+    def __init__(self, text, desc, cls, clickable, enabled, x1, y1, x2, y2):
+        self.text = text
+        self.desc = desc
+        self.cls = cls
+        self.clickable = clickable
+        self.enabled = enabled
+        self.x1, self.y1, self.x2, self.y2 = x1, y1, x2, y2
+
+    @property
+    def h(self) -> int:
+        return self.y2 - self.y1
+
+    @property
+    def w(self) -> int:
+        return self.x2 - self.x1
+
+    @property
+    def center(self) -> tuple[int, int]:
+        return (self.x1 + self.x2) // 2, (self.y1 + self.y2) // 2
+
+    @property
+    def label(self) -> str:
+        """Текст или content-desc — в Ozon подписи вкладок лежат в content-desc."""
+        return (self.text + " " + self.desc).strip()
+
+    @property
+    def visible(self) -> bool:
+        # в дереве a11y встречаются «схлопнутые» дубли с нулевой высотой
+        return self.h > 12 and self.w > 12
+
+    def __repr__(self) -> str:
+        return f"<{self.cls} {self.text[:28]!r} [{self.x1},{self.y1}][{self.x2},{self.y2}]>"
+
+
+class Ui:
+    """Доступ к дереву доступности экрана."""
+
+    WHEEL_MARKER = "left-hand"  # элементы колеса Лукошка, пока оно крутится
+
+    # признаки экрана «Морковск» (заголовок игры — картинка, текста «Морковск» нет)
+    GAME_MARKERS = ("лукошко", "задания", "морковки за покупки", "купить билет", "джекпот")
+
+    def __init__(self):
+        self.w, self.h = screen_size()
+        self._xml = ""
+        self._nodes: list[Node] = []
+        self.stale = False
+
+    # -- базовые действия --
+    def tap(self, x: int, y: int, wait: float = 1.5) -> None:
+        adb("shell", "input", "tap", str(x), str(y))
+        time.sleep(wait)
+
+    def tap_node(self, node: Node, wait: float = 1.5) -> None:
+        self.tap(*node.center, wait=wait)
+
+    def tap_text(self, *keys: str, clickable: bool | None = None, wait: float = 2.0) -> bool:
+        node = self.find(*keys, clickable=clickable)
+        if not node:
+            return False
+        self.tap_node(node, wait=wait)
+        return True
+
+    def swipe(self, x1, y1, x2, y2, ms: int = 300) -> None:
+        adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(ms))
+        time.sleep(0.5)
+
+    def scroll_down(self, n: int = 1) -> None:
+        for _ in range(n):
+            self.swipe(self.w // 2, int(self.h * 0.78), self.w // 2, int(self.h * 0.30))
+
+    def scroll_up(self, n: int = 1) -> None:
+        for _ in range(n):
+            self.swipe(self.w // 2, int(self.h * 0.30), self.w // 2, int(self.h * 0.78))
+
+    def back(self, wait: float = 2.0) -> None:
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        time.sleep(wait)
+
+    # -- состояние экрана --
+    def refresh(self, retries: int = 4) -> str:
+        """Обновить дерево a11y.
+
+        Важно: на экране игры постоянно тикает таймер, из-за этого
+        `uiautomator dump` часто падает с `ERROR: could not get idle state`,
+        а файл /sdcard/ui.xml остаётся от ПРОШЛОГО экрана. Поэтому дамп
+        пересоздаём (rm + dump), проверяем результат и только потом парсим.
+        """
+        self.stale = True
+        for i in range(retries):
+            adb("shell", "rm", "-f", "/sdcard/ui.xml")
+            out = adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+            if "could not get idle" in out or "ERROR" in out:
+                time.sleep(1.0 + 0.5 * i)
+                continue
+            xml = adb("shell", "cat", "/sdcard/ui.xml")
+            if not xml.lstrip().startswith("<?xml"):
+                time.sleep(1.0 + 0.5 * i)
+                continue
+            self._xml = xml
+            self._nodes = self._parse(xml)
+            self.stale = False
+            return xml
+        return self._xml
+
+    @property
+    def xml(self) -> str:
+        return self._xml
+
+    @property
+    def nodes(self) -> list[Node]:
+        return self._nodes
+
+    @staticmethod
+    def _parse(xml: str) -> list[Node]:
+        out: list[Node] = []
+        for m in re.finditer(r"<node[^>]*>", xml):
+            tag = m.group(0)
+
+            def attr(name: str) -> str:
+                hit = re.search(name + r'="([^"]*)"', tag)
+                return hit.group(1) if hit else ""
+
+            nums = re.findall(r"-?\d+", attr("bounds"))
+            if len(nums) != 4:
+                continue
+            out.append(
+                Node(
+                    text=attr("text"),
+                    desc=attr("content-desc"),
+                    cls=attr("class").split(".")[-1],
+                    clickable=attr("clickable") == "true",
+                    enabled=attr("enabled") == "true",
+                    x1=int(nums[0]),
+                    y1=int(nums[1]),
+                    x2=int(nums[2]),
+                    y2=int(nums[3]),
+                )
+            )
+        return out
+
+    @property
+    def in_game(self) -> bool:
+        """Экран игры «Морковск» (не путать с профилем Ozon)."""
+        low = self._xml.lower()
+        return any(m in low for m in self.GAME_MARKERS)
+
+    @property
+    def spinning(self) -> bool:
+        return self.WHEEL_MARKER in self._xml
+
+    def has(self, *keys: str) -> bool:
+        low = self._xml.lower()
+        return all(k.lower() in low for k in keys)
+
+    # -- поиск --
+    def find(
+        self,
+        *keys: str,
+        clickable: bool | None = None,
+        visible: bool = True,
+        prefer_biggest: bool = False,
+    ) -> Node | None:
+        keys_low = [k.lower() for k in keys]
+        found = []
+        for n in self._nodes:
+            if visible and not n.visible:
+                continue
+            if clickable is not None and n.clickable != clickable:
+                continue
+            low = n.label.lower()
+            if all(k in low for k in keys_low) and n.label:
+                found.append(n)
+        if not found:
+            return None
+        if prefer_biggest:
+            return max(found, key=lambda n: n.h)
+        return found[0]
+
+    def find_button(self, *keys: str) -> Node | None:
+        """Кнопка с текстом; берём самую высокую — в дереве бывают дубли 2px."""
+        cands = [
+            n
+            for n in self._nodes
+            if n.h > 60
+            and n.text.strip()
+            and all(k.lower() in n.text.lower() for k in keys)
+        ]
+        return max(cands, key=lambda n: n.h) if cands else None
+
+    def balance(self) -> int | None:
+        """Баланс морковок: число слева от иконки `morkovka` в шапке игры.
+
+        Возвращает None, если шапки игры на экране нет — на экране приза и на
+        главной Ozon баланс не показывается, а любое другое число (например
+        `675` в шапке «Пункт Ozon») легко спутать с балансом.
+        """
+        icon = next(
+            (n for n in self._nodes if n.text.strip().lower() == "morkovka"),
+            None,
+        )
+        if icon is None:
+            return None
+        # допускаем «схлопнутые» узлы иконки: сравниваем по строке, а не по высоте
+        row = [
+            n
+            for n in self._nodes
+            if n.text.strip().isdigit() and abs(n.y1 - icon.y1) < 60 and n.x2 <= icon.x1 + 10
+        ]
+        if not row:
+            return None
+        nearest = max(row, key=lambda n: n.x1)
+        return int(nearest.text)
+
+    # -- питание / блокировка --
+    def wake(self) -> list[str]:
+        """Разбудить/разблокировать телефон, закрыть шторку, если она открыта.
+
+        Важно: `dumpsys window` содержит имя NotificationShade и когда шторка
+        закрыта, поэтому проверяем ТОЛЬКО окно в фокусе — иначе лишний BACK
+        выбрасывает приложение на лаунчер.
+        """
+        acted = []
+        power = adb("shell", "dumpsys", "power")
+        if "mWakefulness=Asleep" in power or "mWakefulness=Dozing" in power:
+            adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+            time.sleep(2)
+            acted.append("wake")
+
+        win = adb("shell", "dumpsys", "window")
+        if "isKeyguardShowing=true" in win or "mDreamingLockscreen=true" in win:
+            self.swipe(self.w // 2, int(self.h * 0.87), self.w // 2, int(self.h * 0.17))
+            time.sleep(2)
+            acted.append("unlock")
+
+        if "NotificationShade" in self.focus_window():
+            self.back(1.0)
+            acted.append("shade")
+        return acted
+
+    def focus_window(self) -> str:
+        """Окно в фокусе, например `Window{abc u0 ru.ozon.app.android/...}`."""
+        out = adb("shell", "dumpsys", "window")
+        m = re.search(r"mCurrentFocus=(Window\{[^}]*\})", out)
+        return m.group(1) if m else ""
+
+    def foreground(self) -> str:
+        """Пакет приложения в фокусе (пустая строка, если не разобрали)."""
+        m = re.search(r"Window\{\S+ \S+ ([^/ ]+)/", self.focus_window())
+        return m.group(1) if m else ""
+
+    def restart_app(self) -> None:
+        adb("shell", "am", "force-stop", APP_PACKAGE)
+        time.sleep(1)
+        adb("shell", "am", "start", "-n", APP_ACTIVITY)
+        time.sleep(5)
+
+    def wait_settled(self, tries: int = 15, delay: float = 2.0) -> None:
+        """Ждём, пока колесо Лукошка перестанет крутиться."""
+        self.refresh()
+        for _ in range(tries):
+            if not self.spinning:
+                return
+            time.sleep(delay)
+            self.refresh()
+
+
+# --- «зрение»: экран игры часто недоступен через uiautomator ---------------
+
+OZON_YELLOW = (255, 197, 36)   # цвет больших кнопок в «Морковске»
+
+
+def screenshot():
+    """Скриншот экрана как PIL.Image (RGB)."""
+    from PIL import Image
+
+    raw = adb("exec-out", "screencap", "-p", binary=True)
+    return Image.open(io.BytesIO(raw)).convert("RGB")
+
+
+def find_yellow_button(img, y_from: float = 0.45, min_cover: float = 0.5, min_height: int = 40):
+    """Найти большую жёлтую кнопку (ПОЙМАТЬ / КУПИТЬ БИЛЕТ) по цвету.
+
+    Возвращает (cx, cy, height) в пикселях экрана или None.
+    Поиск полос снизу: у кнопки почти вся строка пикселей жёлтая, поэтому
+    порог по доле покрытия надёжно отсекает картинки и иконки.
+    """
+    w, h = img.size
+    px = img.load()
+    step = 4
+    bands, cur = [], None
+    for y in range(int(h * y_from), h):
+        yellow = 0
+        for x in range(0, w, step):
+            r, g, b = px[x, y]
+            if r > 195 and 140 < g < 215 and b < 95:
+                yellow += 1
+        cover = yellow / (w / step)
+        if cover > min_cover:
+            cur = [y, y] if cur is None else [cur[0], y]
+        else:
+            if cur and cur[1] - cur[0] >= min_height:
+                bands.append(tuple(cur))
+            cur = None
+    if cur and cur[1] - cur[0] >= min_height:
+        bands.append(tuple(cur))
+    if not bands:
+        return None
+    y1, y2 = max(bands, key=lambda b: b[1] - b[0])
+    return w // 2, (y1 + y2) // 2, y2 - y1
+
+
+def wait_screen_stable(ui, timeout: float = 25.0, diff: float = 0.004) -> None:
+    """Ждать, пока экран перестанет меняться (колесо докрутилось)."""
+    from PIL import ImageChops, ImageStat
+
+    def small():
+        return screenshot().resize((60, 133))
+
+    prev = small()
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        time.sleep(2)
+        cur = small()
+        stat = ImageStat.Stat(ImageChops.difference(prev, cur))
+        if sum(stat.mean) / 3 < diff:
+            return
+        prev = cur
+
+
+class KeepAlive:
+    """Телефон гаснет через ~15 с; безвредные тапы в угол не дают уснуть."""
+
+    def __init__(self, period: float = 4.0, spot: tuple[int, int] = (5, 5)):
+        self.period = period
+        self.spot = spot
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> "KeepAlive":
+        def loop():
+            while not self._stop.is_set():
+                subprocess.run(
+                    ["adb", "shell", "input", "tap", str(self.spot[0]), str(self.spot[1])],
+                    capture_output=True,
+                )
+                self._stop.wait(self.period)
+
+        self._thread = threading.Thread(target=loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=5)
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *exc):
+        self.stop()
+
+
+# --- игра -------------------------------------------------------------------
+
+MORKOVSK_TITLE = "Морковск"
+LUKOSHKO_TITLE = "ЛУКОШКО С ПРИЗАМИ"
+DAILY_TASK = "Заходите в Морковск каждый день"
+VISIT_TASK = "Посетите раздел"
+
+
+class CarrotCity:
+    def __init__(self, dry_run: bool = False, verbose: bool = True):
+        self.ui = Ui()
+        self.dry_run = dry_run
+        self.verbose = verbose
+
+    def log(self, msg: str) -> None:
+        if self.verbose:
+            print(msg, flush=True)
+
+    # -- навигация --
+    def open_app(self) -> None:
+        adb("shell", "am", "start", "-n", APP_ACTIVITY)
+        time.sleep(3)
+        self.ui.refresh()
+
+    # Доля экрана для тапа по карточке «Джекпот 15 млн ₽» на профиле.
+    # Блоки профиля (Избранное / Покупки / В службе доставки / Джекпот / Финансы)
+    # рисуются не в нативном дереве, поэтому по тексту их не найти — только по
+    # координатам. Значение проверено на 1080×2400 при профиле, прокрученном вверх.
+    JACKPOT_FALLBACK = (0.50, 0.42)
+
+    def goto_morkovsk(self, attempts: int = 5) -> bool:
+        """Довести приложение до главного экрана игры «Морковск».
+
+        Порядок: проверить, что мы уже в игре → поднять приложение в фокус →
+        открыть вкладку «Мой Ozon» (content-desc) → тап по карточке «Джекпот»
+        (по тексту, а если её нет в дереве — по координатам).
+
+        Если ничего не вышло, возвращаем False: тогда игру нужно открыть
+        вручную (профиль → карточка с зайцем), остальное скрипт сделает сам.
+        """
+        state = load_state()
+        fx, fy = self.JACKPOT_FALLBACK
+        for _ in range(attempts):
+            self.ui.wake()
+            self.ui.refresh()
+
+            if self.ui.has(MORKOVSK_TITLE):
+                self.log("• в «Морковске»")
+                return True
+
+            if self.ui.foreground() != APP_PACKAGE:
+                self.log("• приложение не на переднем плане — запускаю")
+                self.open_app()
+                continue
+
+            jackpot = self.ui.find("Джекпот")
+            if jackpot:
+                self.log("• тап по карточке «Джекпот» (нашёл по тексту)")
+                self.ui.tap_node(jackpot, wait=5)
+                continue
+
+            tab = self.ui.find("Мой Ozon")
+            if tab:
+                self.log("• открываю вкладку «Мой Ozon»")
+                self.ui.tap_node(tab, wait=4)
+                self.ui.refresh()
+                jackpot = self.ui.find("Джекпот")
+                if jackpot:
+                    continue
+                # карточки профиля вне дерева → тап по координатам
+                tx, ty = int(self.ui.w * fx), int(self.ui.h * fy)
+                self.log(f"• тап по координатам карточки «Джекпот» ({tx},{ty})")
+                self.ui.tap(tx, ty, wait=5)
+                self.ui.refresh()
+                if self.ui.has(MORKOVSK_TITLE):
+                    continue
+                state["jackpot_tap_failed"] = True
+                save_state(state)
+                break
+
+            self.log("• непонятный экран — перезапуск приложения")
+            self.ui.restart_app()
+
+        self.ui.refresh()
+        if self.ui.has(MORKOVSK_TITLE):
+            state.pop("jackpot_tap_failed", None)
+            save_state(state)
+            return True
+        self.log(
+            "! не смог сам открыть «Морковск».\n"
+            "  Откройте игру вручную: вкладка «Мой Ozon» → карточка «Джекпот 15 млн ₽»\n"
+            "  (или тап по зайцу), затем запустите команду снова — дальше скрипт справится."
+        )
+        return False
+
+    def goto_lukoshko(self, attempts: int = 5) -> bool:
+        if not self.goto_morkovsk():
+            self.log("✗ не удалось открыть «Морковск»")
+            return False
+        for _ in range(attempts):
+            self.ui.refresh()
+            if self.ui.has(LUKOSHKO_TITLE):
+                self.log("• «Лукошко с призами» открыто")
+                return True
+            if self.ui.tap_text("Лукошко", clickable=True, wait=5):
+                self.log("• тап по плитке «Лукошко»")
+                continue
+            # иногда плитка ниже экрана
+            self.ui.scroll_down()
+        self.ui.refresh()
+        return self.ui.has(LUKOSHKO_TITLE)
+
+    def goto_tasks(self, attempts: int = 5) -> bool:
+        if not self.goto_morkovsk():
+            self.log("✗ не удалось открыть «Морковск»")
+            return False
+        for _ in range(attempts):
+            self.ui.refresh()
+            if self.ui.has("ЗАДАНИЯ"):
+                self.log("• список заданий открыт")
+                return True
+            if self.ui.tap_text("Задания", clickable=True, wait=5):
+                self.log("• тап по плитке «Задания»")
+                continue
+            self.ui.scroll_down()
+        self.ui.refresh()
+        return self.ui.has("ЗАДАНИЯ")
+
+    # -- задания --
+    def claim_daily_bonus(self) -> bool:
+        """Ежедневный бонус: кнопка ЗАБРАТЬ в карточке «Заходите каждый день»."""
+        if not self.goto_tasks():
+            return False
+        for _ in range(6):
+            self.ui.refresh()
+            collect = self.ui.find_button("Забрать") or self.ui.find_button("ЗАБРАТЬ")
+            if collect:
+                self.log(f"• жму «ЗАБРАТЬ» (ежедневный бонус) в ({collect.center})")
+                if not self.dry_run:
+                    self.ui.tap_node(collect, wait=4)
+                return True
+            if self.ui.find(DAILY_TASK):
+                self.log("• карточка бонуса уже без кнопки — вероятно, уже забрано")
+                return False
+            self.ui.scroll_down()
+        return False
+
+    def _open_visit_task(self) -> bool:
+        """Открыть первое задание «Посетите раздел …» из списка «Активные»."""
+        for _ in range(4):
+            self.ui.refresh()
+            cards = [
+                n
+                for n in self.ui.nodes
+                if n.visible and VISIT_TASK.lower() in n.text.lower()
+            ]
+            if cards:
+                card = min(cards, key=lambda n: n.y1)
+                self.log(f"• задание: {card.text[:60]!r}")
+                if not self.dry_run:
+                    self.ui.tap_node(card, wait=4)
+                return True
+            if self.ui.has("ЗАДАНИЯ") and self.ui.find("Активные"):
+                self.ui.tap_text("Активные", clickable=True, wait=3)
+                continue
+            self.ui.scroll_down()
+        self.log("• заданий «Посетите …» не найдено")
+        return False
+
+    def _do_visit(self) -> bool:
+        """В открытом листе задания нажать «ПОСЕТИТЬ РАЗДЕЛ» и вернуться назад."""
+        self.ui.refresh()
+        btn = self.ui.find_button("ПОСЕТИТЬ РАЗДЕЛ") or self.ui.find_button("Посетить раздел")
+        if not btn:
+            self.log("• кнопки «ПОСЕТИТЬ РАЗДЕЛ» нет")
+            return False
+        if self.dry_run:
+            self.log(f"• [dry-run] нажал бы «ПОСЕТИТЬ РАЗДЕЛ» ({btn.center})")
+            return True
+        self.ui.tap_node(btn, wait=6)          # открывается подборка товаров
+        self.ui.back(wait=3)                    # назад в список заданий
+        return True
+
+    def do_visit_tasks(self, limit: int = 10) -> int:
+        """Выполнить все задания «Посетите раздел …» (без покупок)."""
+        if not self.goto_tasks():
+            return 0
+        done = 0
+        for _ in range(limit):
+            if not self._open_visit_task():
+                break
+            if not self._do_visit():
+                self.ui.back(wait=2)
+                break
+            done += 1
+            self.ui.refresh()
+        self.log(f"• выполнено заданий «Посетите»: {done}")
+        return done
+
+    # -- лукошко --
+    def spin(self, max_spins: int = 10, min_keep: int = 0) -> list[str]:
+        """Крутить Лукошко. Первый спин в сутки бесплатный, дальше по 7 морковок."""
+        if not self.goto_lukoshko():
+            return []
+        prizes: list[str] = []
+        state = load_state()
+        free_used = state.get("free_spin_used_on") == today()
+
+        for i in range(1, max_spins + 1):
+            self.ui.wake()
+            self.ui.wait_settled()
+            self.ui.refresh()
+
+            bal = self.ui.balance()
+            btn = self.ui.find_button("ПОЙМАТЬ")
+            if not btn:
+                self.log("• кнопки «ПОЙМАТЬ» нет — спины закончились")
+                break
+
+            digits = re.findall(r"\d+", btn.text)
+            cost = int(digits[-1]) if digits else 0
+            self.log(f"• спин #{i}: «{btn.text}», цена {cost} 🥕, баланс {bal}")
+
+            if cost == 0:
+                if free_used and not self.dry_run:
+                    self.log("• бесплатный спин уже использован сегодня — стоп")
+                    break
+            elif bal is not None and bal - cost < min_keep:
+                self.log(f"• не хватает морковок (нужно {cost}, есть {bal}) — стоп")
+                break
+
+            if self.dry_run:
+                self.log("• [dry-run] спин не выполняется")
+                break
+
+            self.ui.tap_node(btn, wait=5)
+            self.ui.wait_settled()
+            self.ui.refresh()
+
+            if cost == 0:
+                state["free_spin_used_on"] = today()
+                save_state(state)
+
+            prize = self._read_prize()
+            prizes.append(prize)
+            self.log(f"   выпало: {prize}")
+
+        return prizes
+
+    def spin_vision(self, max_spins: int = 10, dry_run: bool = False) -> int:
+        """Крутить Лукошко, находя кнопку по цвету (не требует uiautomator).
+
+        На экране игры uiautomator часто не может получить «idle state»
+        (тикает таймер, анимированное колесо), поэтому основной путь —
+        визуальный: ищем самую большую жёлтую кнопку в нижней половине экрана.
+        """
+        spins = 0
+        for i in range(1, max_spins + 1):
+            self.ui.wake()
+            img = screenshot()
+            hit = find_yellow_button(img)
+            if not hit:
+                self.log("• жёлтой кнопки нет — спины/морковки закончились")
+                break
+            cx, cy, hgt = hit
+            self.log(f"• спин #{i}: кнопка в ({cx},{cy}), высота {hgt}px")
+            if dry_run:
+                self.log("• [dry-run] не нажимаю")
+                break
+            self.ui.tap(cx, cy, wait=4)
+            wait_screen_stable(self.ui)
+            spins += 1
+            # после приза экран может вернуться в исходный — просто продолжаем
+        return spins
+
+    def _read_prize(self) -> str:
+        skip = {
+            "Морковск",
+            "ЛУКОШКО С ПРИЗАМИ",
+            "ПОДРОБНЕЕ О ПРИЗЕ",
+            "Бесплатный приз можно поймать через",
+        }
+        titles = [
+            n.text
+            for n in self.ui.nodes
+            if n.visible and len(n.text) > 6 and n.text not in skip and not n.text.startswith("ПОЙМАТЬ")
+        ]
+        return " | ".join(titles[:3]) or "?"
+
+    # -- прочее --
+    def status(self) -> None:
+        self.ui.wake()
+        self.ui.refresh()
+        print(f"экран: {'x'.join(map(str, (self.ui.w, self.ui.h)))}")
+        if self.ui.has(MORKOVSK_TITLE):
+            print("контекст: Морковск")
+        if self.ui.has(LUKOSHKO_TITLE):
+            print("контекст: Лукошко с призами")
+        if self.ui.has("ЗАДАНИЯ"):
+            print("контекст: Задания")
+        bal = self.ui.balance()
+        print(f"баланс морковок: {bal if bal is not None else 'не виден на этом экране'}")
+        if self.ui.spinning:
+            print("колесо: крутится")
+        btn = self.ui.find_button("ПОЙМАТЬ")
+        if btn:
+            print(f"кнопка: «{btn.text}» {btn.center}")
+        texts = [n.text for n in self.ui.nodes if n.visible and len(n.text) > 5][:8]
+        print("тексты на экране: " + " | ".join(t[:32] for t in texts))
+
+
+# --- состояние --------------------------------------------------------------
+
+
+def today() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def load_state() -> dict:
+    try:
+        with open(STATE_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state: dict) -> None:
+    with open(STATE_FILE, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=2)
+
+
+# --- cli --------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Автоматизация игры «Морковск» в Ozon")
+    ap.add_argument("command", choices=["status", "nav", "tasks", "spin", "all"])
+    ap.add_argument("--max-spins", type=int, default=10, help="максимум спинов Лукошка")
+    ap.add_argument("--min-keep", type=int, default=0, help="сколько морковок не тратить")
+    ap.add_argument("--limit-visits", type=int, default=10, help="максимум заданий «Посетите»")
+    ap.add_argument("--dry-run", action="store_true", help="только показать, что будет сделано")
+    ap.add_argument("--vision", action="store_true",
+                    help="крутить Лукошко по цвету кнопки (надёжнее, когда uiautomator молчит)")
+    ap.add_argument("--keepalive", action="store_true",
+                    help="фоновые тапы против засыпания (обычно не нужно: см. --stay-awake)")
+    args = ap.parse_args(argv)
+
+    if not devices():
+        print("✗ adb не видит телефон. Проверьте кабель, отладку по USB и `adb devices`.")
+        return 2
+
+    game = CarrotCity(dry_run=args.dry_run)
+
+    if args.command == "status":
+        game.status()
+        return 0
+
+    # экран обычно уже не гаснет: в «Для разработчиков» включено
+    # «Не выключать экран при зарядке» (stay_on_while_plugged_in=15)
+    keep = KeepAlive()
+    if args.keepalive:
+        keep.start()
+    try:
+        if args.command == "nav":
+            ok = game.goto_lukoshko()
+            print("✓ на экране Лукошка" if ok else "✗ не дошли до Лукошка")
+            return 0 if ok else 1
+
+        if args.command == "tasks":
+            game.claim_daily_bonus()
+            game.do_visit_tasks(limit=args.limit_visits)
+            return 0
+
+        if args.command == "spin":
+            if args.vision:
+                n = game.spin_vision(max_spins=args.max_spins, dry_run=args.dry_run)
+                print(f"спинов выполнено: {n}")
+                return 0
+            prizes = game.spin(max_spins=args.max_spins, min_keep=args.min_keep)
+            print("призы: " + (", ".join(prizes) if prizes else "—"))
+            return 0
+
+        if args.command == "all":
+            game.claim_daily_bonus()
+            game.do_visit_tasks(limit=args.limit_visits)
+            prizes = game.spin(max_spins=args.max_spins, min_keep=args.min_keep)
+            print("призы: " + (", ".join(prizes) if prizes else "—"))
+            return 0
+    finally:
+        keep.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

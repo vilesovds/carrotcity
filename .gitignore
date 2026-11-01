@@ -1,0 +1,5 @@
+state.json
+shots/*.png
+shots/*.jpg
+*.pyc
+__pycache__/

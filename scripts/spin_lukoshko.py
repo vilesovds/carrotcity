@@ -101,8 +101,13 @@ def ocr_regions(img):
     yield img.crop((0, top, w, h)), top, "ocr-bottom"
 
 
-def read_button(img) -> dict | None:
-    """Найти кнопку спинов по тексту. Возвращает {text, cost, x, y, src}."""
+def read_button(img, require_cost: bool = False) -> dict | None:
+    """Найти кнопку спинов по тексту. Возвращает {text, cost, x, y, src}.
+
+    `require_cost=True` — считать кнопкой только строку с разобранной ценой.
+    Так работает ожидание вращения: во время анимации OCR иногда «видит»
+    обрывки «ПОЙМАТЬ …», и без этого флага вращение не определялось вовсе.
+    """
     w, _ = img.size
     for crop, offset, src in ocr_regions(img):
         for up, th in BAND_VARIANTS:
@@ -113,7 +118,7 @@ def read_button(img) -> dict | None:
                     return {"text": line.text.strip(), "cost": cost,
                             "x": min(max(line.cx, 40), w - 40),
                             "y": offset + line.cy, "src": src}
-                if SPIN_LABEL.match(line.text.strip()):
+                if not require_cost and SPIN_LABEL.match(line.text.strip()):
                     # Кнопка опознана по тексту, но цифра слиплась с иконкой 🥕
                     # («ПОЙМАТЬ ЗА а»). Не выбрасываем кнопку: цену возьмёт
                     # merge_button/state, а тап безопасен — текст прочитан.
@@ -165,7 +170,9 @@ def merge_button(ocr_btn: dict | None, a11y_btn: dict | None) -> dict | None:
         return dict(a11y_btn, cost_src="a11y")
     if ocr_btn:
         cost = ocr_btn["cost"]
-        if cost > 50:            # явно мусор OCR, а не цена спина
+        if cost is None:                   # цифра не прочиталась — решает run()
+            return dict(ocr_btn, cost=None, cost_src="ocr-unread")
+        if cost > 50:                      # явно мусор OCR, а не цена спина
             return dict(ocr_btn, cost=None, cost_src="ocr-untrusted")
         return dict(ocr_btn, cost=cost, cost_src="ocr")
     return None
@@ -246,8 +253,11 @@ def wait_spin_done(timeout: float = 45.0):
     while time.time() - t0 < timeout:
         time.sleep(0.6)
         img = screenshot()
-        btn = read_button(img)
-        if btn is None:
+        btn = read_button(img, require_cost=True)
+        # Итог спина бывает двух видов: экран приза с «ПОЙМАТЬ ЕЩЁ ЗА …» и
+        # экран выплаты с «ВЕРНУТЬСЯ В ЛУКОШКО» (бывает после «N морковок»).
+        done_screen = btn is not None or read_return(img) is not None
+        if not done_screen:
             started = True
         elif started:
             return img, time.time() - t0
@@ -326,6 +336,12 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
         if find_spin_button(game, img):
             return True
         game.ui.refresh()
+        back = read_return(img, game.ui)
+        if back:
+            # «ВЕРНУТЬСЯ В ЛУКОШКО» / «ЗАКРЫТЬ» — экран выплаты после спина
+            game.log(f"• промежуточный экран: жму «{back['text'][:28]}» ({back['src']})")
+            game.ui.tap(back["x"], back["y"], wait=2.5)
+            continue
         if game.ui.in_game and not game.ui.on_game_home:
             if lukoshko_screen(img, game.ui):
                 game.log("• мы уже в Лукошке, кнопка не читается — жду новый кадр")
@@ -336,11 +352,6 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
             game.log("• мы на подстранице игры — выходим на главную")
             if not game.goto_morkovsk():
                 return False
-            continue
-        back = read_return(img, game.ui)
-        if back:
-            game.log(f"• промежуточный экран: жму «{back['text'][:28]}» ({back['src']})")
-            game.ui.tap(back["x"], back["y"], wait=2.5)
             continue
         tile = find_tile(img, "лукошко")
         if tile:
@@ -454,12 +465,18 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             log("• [dry-run] не нажимаю; для реального спина нужен --yes")
             break
 
+        sig_before = frame_sig(img)
         game.ui.tap(btn["x"], btn["y"], wait=1.0)
         frame, waited = wait_spin_done()
         if frame is None:
-            log(f"• вращение не началось за {waited:.1f} с — стоп "
-                f"(тап не сработал или морковок не хватает)")
-            break
+            img_now = screenshot()
+            if frame_sig(img_now) == sig_before:
+                log(f"• вращение не началось за {waited:.1f} с — стоп "
+                    f"(тап не сработал или морковок не хватает)")
+                break
+            # Экран всё же сменился: спин состоялся, но итоговый экран нестандартный
+            log("• экран сменился, но кнопку/возврат не распознал — считаю спин")
+            frame = img_now
 
         spins += 1
         spent += cost

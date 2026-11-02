@@ -214,12 +214,20 @@ class Ui:
     # написано «Морковск», жёлтая кнопка «КУПИТЬ БИЛЕТ ЗА 55» попадает под
     # правило «главный экран игры», а плиток «Лукошко/Задания» нет вообще.
     # Проверено 3 ноября: BACK с неё возвращает на главный экран «Морковска».
-    FORTUNATA_MARKERS = ("фортуната", "ваши билеты", "как играть", "купить билет")
+    FORTUNATA_MARKERS = ("фортуната", "ваши билеты")
 
     @property
     def on_fortunata(self) -> bool:
+        """Экран «ФОРТУНАТА» (второй барабан, билеты Джекпота).
+
+        Сначала проверяем главную: на ней тоже есть «КУПИТЬ БИЛЕТ ЗА 55» и
+        «Как играть», из-за чего первые маркеры давали ложное срабатывание
+        (3 ноября навигация не могла уйти с «Фортунаты», которой не было).
+        """
+        if self.on_game_home:
+            return False
         low = self._xml.lower()
-        return sum(1 for m in self.FORTUNATA_MARKERS if m in low) >= 2
+        return any(m in low for m in self.FORTUNATA_MARKERS)
 
     # Плитки разделов — только на главном экране игры. На подстраницах
     # («ФОРТУНАТА», «ВАШИ МОРКОВКИ», список заданий) их нет, зато сверху
@@ -238,6 +246,14 @@ class Ui:
             if flat_label(n.text or n.desc) == MORKOVSK_TITLE.lower() and n.center[1] < 320:
                 return n
         return None
+
+    def ocr_header_game(self) -> bool:
+        """Шапка игры видна по OCR (когда a11y не отдаёт вообще ничего)."""
+        import carrotcity_ocr as ocr
+
+        img = screenshot()
+        head = img.crop((0, int(img.height * 0.05), img.width, int(img.height * 0.11)))
+        return any("морковск" in flat_label(line.text) for line in ocr.ocr_best(head, psm=6))
 
     def screen_sig(self) -> str:
         """Сигнатура экрана по дереву a11y (для защиты от зацикливания)."""
@@ -602,6 +618,13 @@ class CarrotCity:
                     continue
                 self.log("• игра открыта, но не на главной — BACK")
                 self.ui.back(wait=3)
+                continue
+
+            if self.ui.ocr_header_game():
+                # a11y пуст (бывает на экранах колеса), но мы точно в игре —
+                # «Морковск» в шапке это ссылка домой
+                self.log("• a11y пуст, но шапка игры видна — тап по «Морковск»")
+                self.ui.tap(int(self.ui.w * 0.49), int(self.ui.h * 0.078), wait=4)
                 continue
 
             if self.ui.foreground() != APP_PACKAGE:

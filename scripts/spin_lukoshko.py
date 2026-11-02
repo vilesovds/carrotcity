@@ -46,6 +46,7 @@ BAND_VARIANTS = ((3, 150), (2, None))
 DONE_RE = re.compile(r"(попыт\w*\s+на\s+сегодня|попыт\w*\s+законч|закончил\w*\s+попыт)", re.I)
 RETURN_RE = re.compile(r"(вернуться|вернутся|закрыть|понятно|продолжить|к лукошку)", re.I)
 IDENT = re.compile(r"^[a-z0-9_.\-]{3,}$", re.I)     # имена картинок/иконок
+STATUS_BAR = re.compile(r"\d{1,2}:\d{2}.*(%|₽|@)", re.I)   # «01:20 @ 100%» из шторки
 CHROME = (
     "морковск", "подробнее о призе", "поймать", "поделиться", "закрыть",
     "условия", "скидка действует", "морковки", "home", "перейти вверх",
@@ -110,6 +111,13 @@ def read_button(img) -> dict | None:
                 cost = parse_label(line.text)
                 if cost is not None:
                     return {"text": line.text.strip(), "cost": cost,
+                            "x": min(max(line.cx, 40), w - 40),
+                            "y": offset + line.cy, "src": src}
+                if SPIN_LABEL.match(line.text.strip()):
+                    # Кнопка опознана по тексту, но цифра слиплась с иконкой 🥕
+                    # («ПОЙМАТЬ ЗА а»). Не выбрасываем кнопку: цену возьмёт
+                    # merge_button/state, а тап безопасен — текст прочитан.
+                    return {"text": line.text.strip(), "cost": None,
                             "x": min(max(line.cx, 40), w - 40),
                             "y": offset + line.cy, "src": src}
     return None
@@ -213,6 +221,8 @@ def prize_title(game, img=None, refresh: bool = True) -> str:
         low = line.text.strip().lower()
         if len(low) < 6 or any(c in low for c in CHROME):
             continue
+        if line.cy < img.size[1] * 0.10 or STATUS_BAR.search(low):
+            continue                 # строка состояния телефона, а не приз
         if line.cy < img.size[1] * 0.6:
             return line.text.strip()
     return "?"
@@ -263,14 +273,28 @@ def find_tile(img, name: str = "лукошко"):
     return None
 
 
-FORTUNATA_RE = re.compile(r"фортуната|ваши билеты|купить билет|как играть", re.I)
+FORTUNATA_RE = re.compile(r"фортуната|ваши билеты", re.I)
 
 
 def on_fortunata(img) -> bool:
     """Экран «ФОРТУНАТА» (билеты Джекпота): сверху тоже «Морковск»,
-    но плиток «Лукошко / Задания» нет. BACK с него возвращает в игру."""
-    hits = sum(1 for line in ocr.ocr_best(img, psm=6) if FORTUNATA_RE.search(line.text))
-    return hits >= 2
+    но плиток «Лукошко / Задания» нет. BACK с него возвращает в игру.
+
+    Маркеры — только уникальные для Фортунаты: «КУПИТЬ БИЛЕТ» и «Как играть»
+    есть и на главном экране игры, по ним получалось ложное срабатывание.
+    """
+    return any(FORTUNATA_RE.search(line.text) for line in ocr.ocr_best(img, psm=6))
+
+
+LUKOSHKO_RE = re.compile(r"лукошк", re.I)
+
+
+def lukoshko_screen(img, ui) -> bool:
+    """Мы уже на экране Лукошка (кнопка может быть не видна из-за анимации)."""
+    if any(flat.startswith("лукошко с призами") for flat in (n.text.strip().lower() for n in ui.nodes)):
+        return True
+    head = img.crop((0, 0, img.width, int(img.height * 0.30)))
+    return any(LUKOSHKO_RE.search(line.text) for line in ocr.ocr_best(head, psm=6))
 
 
 def game_main_screen(img) -> bool:
@@ -289,8 +313,12 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
     for _ in range(attempts):
         img = screenshot()
         if game.ui.on_fortunata:
-            game.log("• экран «ФОРТУНАТА» — назад в «Морковск»")
-            game.ui.back(wait=3)
+            # BACK с «ФОРТУНАТЫ» выкидывает в профиль Ozon (проверено 3 ноября),
+            # поэтому выходим на главную игры осознанно: goto_morkovsk сам
+            # пробует шапку «Морковск», BACK и перезапуск при зацикливании.
+            game.log("• экран «ФОРТУНАТА» — выходим на главную игры")
+            if not game.goto_morkovsk():
+                return False
             continue
         if attempts_over(img):
             game.log("• «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — крутить сегодня больше нельзя")
@@ -299,6 +327,10 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
             return True
         game.ui.refresh()
         if game.ui.in_game and not game.ui.on_game_home:
+            if lukoshko_screen(img, game.ui):
+                game.log("• мы уже в Лукошке, кнопка не читается — жду новый кадр")
+                time.sleep(2.5)
+                continue
             # Подстраница игры (список заданий, «ФОРТУНАТА»): BACK у SPA снимает
             # историю маршрутов по одному, поэтому выходим на главную осознанно.
             game.log("• мы на подстранице игры — выходим на главную")
@@ -331,7 +363,7 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
 
 
 def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False,
-        goto: bool = True) -> int:
+        goto: bool = True, until_done: bool = False) -> int:
     game = CarrotCity(dry_run=not apply, verbose=True)
     log = game.log
     state = load_state()
@@ -355,8 +387,22 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             log("• не смог открыть «Лукошко с призами» — ничего не делаю")
             return 2
 
+    if until_done:
+        # Постоянное правило пользователя (3 ноября): «крутить всегда, пока есть
+        # морковки и попытки, не спрашивая подтверждения». Бюджет = баланс,
+        # прочитанный на текущем экране; если баланс не виден — ограничивает
+        # само приложение («ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ»).
+        game.ui.refresh()
+        bal = game.ui.balance()
+        if bal is not None:
+            budget = bal if budget is None else min(budget, bal)
+            log(f"• --until-done: бюджет {budget} 🥕 (баланс с экрана)")
+        else:
+            log("• --until-done: баланс не виден, ограничиваю только лимитом попыток")
+
     spins = spent = 0
     returns = 0
+    misses = 0
     steps = max_spins * 3 + 3
     for step in range(1, steps + 1):
         if spins >= max_spins:
@@ -366,6 +412,11 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
         game.ui.wake()
         img, btn = read_state(game)
         if not btn:
+            if misses < 3:
+                misses += 1
+                log(f"• кнопку не видно ({misses}/3) — беру новый кадр")
+                time.sleep(2.0)
+                continue
             back = read_return(img, game.ui)
             if back and returns < 3:
                 returns += 1
@@ -375,9 +426,21 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             log("• кнопки «ПОЙМАТЬ …» не нашлось — стоп (ничего не нажимаю)")
             break
         cost = btn["cost"]
+        if (cost and cost > 0 and btn.get("cost_src") == "ocr"
+                and state.get("spin_price") and cost != state["spin_price"]):
+            # OCR путает 7 с 6/74 (иконка 🥕 рядом) — цена из a11y надёжнее
+            log(f"• OCR прочитал цену {cost}, в state {state['spin_price']} — беру из state")
+            cost = int(state["spin_price"])
+            btn["cost"] = cost
         if cost is None:
-            log(f"• цену не разобрали («{btn['text'][:40]}») — не рискую нажимать")
-            break
+            if re.search(r"приз", btn["text"], re.I):
+                cost = 0                       # «ПОЙМАТЬ ПРИЗ» = бесплатный
+            elif state.get("spin_price"):
+                cost = int(state["spin_price"])
+                log(f"• цену не разобрали («{btn['text'][:40]}») — считаю по state: {cost} 🥕")
+            else:
+                log(f"• цену не разобрали («{btn['text'][:40]}») — не рискую нажимать")
+                break
         log(f"• спин #{i}: «{btn['text'][:40]}» ({btn['src']}/{btn['cost_src']}) "
             f"@ ({btn['x']},{btn['y']}), цена {cost} 🥕")
 
@@ -400,6 +463,7 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
 
         spins += 1
         spent += cost
+        misses = 0
         if cost == 0:
             state["free_spin_used_on"] = today()
             free_used = True
@@ -451,13 +515,18 @@ def main() -> int:
     ap.add_argument("--max", type=int, default=1, help="максимум спинов за прогон")
     ap.add_argument("--budget", type=int, default=None, help="сколько морковок разрешено потратить (по умолчанию — без лимита, только --max)")
     ap.add_argument("--free-only", action="store_true", help="только бесплатный спин")
+    ap.add_argument("--until-done", action="store_true",
+                    help="крутить, пока есть попытки и морковки (бюджет = баланс)")
     ap.add_argument("--no-goto", dest="goto", action="store_false", help="не навигировать к Лукошку самому")
     ap.add_argument("--status", action="store_true", help="только показать состояние экрана")
     args = ap.parse_args()
     if args.status:
         return status()
-    return run(max_spins=args.max, budget=args.budget, apply=args.yes,
-               free_only=args.free_only, goto=args.goto)
+    max_spins = args.max
+    if args.until_done:
+        max_spins = max(max_spins, 30)     # реальный лимит задаёт само приложение
+    return run(max_spins=max_spins, budget=args.budget, apply=args.yes,
+               free_only=args.free_only, goto=args.goto, until_done=args.until_done)
 
 
 if __name__ == "__main__":

@@ -141,6 +141,19 @@ def test_prize_label_not_confused_with_button():
     print("ok: подпись таймера не путается с кнопкой")
 
 
+def test_unreadable_price_keeps_button():
+    """Цифра слиплась с иконкой («ПОЙМАТЬ ЗА а») — кнопку не выбрасываем.
+
+    Тап по ней безопасен (текст «ПОЙМАТЬ …» прочитан), а цену подставит
+    merge_button/state — иначе скрипт останавливался на каждом втором спине.
+    """
+    btn = sl.read_button(screen("ПОЙМАТЬ ЗА а"))
+    assert btn is not None, "кнопка потеряна из-за нечитаемой цены"
+    assert btn["cost"] is None, btn
+    assert sl.read_button(screen("Бесплатный приз можно поймать через 00:35")) is None
+    print("ok: нечитаемая цена не выбрасывает кнопку, подпись таймера не кнопка")
+
+
 if __name__ == "__main__":
     test_bands()
     test_parse_label_tolerates_ocr_noise()
@@ -150,4 +163,5 @@ if __name__ == "__main__":
     test_free_and_paid()
     test_attempts_over_screen()
     test_tile_exact_match()
+    test_unreadable_price_keeps_button()
     print("все тесты прошли")

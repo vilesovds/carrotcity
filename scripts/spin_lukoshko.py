@@ -263,13 +263,23 @@ def find_tile(img, name: str = "лукошко"):
     return None
 
 
+FORTUNATA_RE = re.compile(r"фортуната|ваши билеты|купить билет|как играть", re.I)
+
+
+def on_fortunata(img) -> bool:
+    """Экран «ФОРТУНАТА» (билеты Джекпота): сверху тоже «Морковск»,
+    но плиток «Лукошко / Задания» нет. BACK с него возвращает в игру."""
+    hits = sum(1 for line in ocr.ocr_best(img, psm=6) if FORTUNATA_RE.search(line.text))
+    return hits >= 2
+
+
 def game_main_screen(img) -> bool:
     """Главный экран «Морковска»: одна широкая жёлтая кнопка (h 40…120) в середине.
 
     На экране «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» тоже есть узкие жёлтые
     кнопки, поэтому дополнительно проверяем, что это не он.
     """
-    if attempts_over(img):
+    if attempts_over(img) or on_fortunata(img):
         return False
     return any(40 <= h <= 120 and 1150 <= cy <= 1900 for cy, h in yellow_bands(img))
 
@@ -278,6 +288,10 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
     """Довести до экрана Лукошка: плитку ищем по OCR, координаты — последний резерв."""
     for _ in range(attempts):
         img = screenshot()
+        if game.ui.on_fortunata:
+            game.log("• экран «ФОРТУНАТА» — назад в «Морковск»")
+            game.ui.back(wait=3)
+            continue
         if attempts_over(img):
             game.log("• «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — крутить сегодня больше нельзя")
             return False

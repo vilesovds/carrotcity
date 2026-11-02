@@ -195,10 +195,177 @@ def test_dry_run_no_taps():
     print("ok: dry-run ничего не тапает")
 
 
+class ScrollingUi(FakeUi):
+    """Фейк с реальной прокруткой: back() возвращает к началу списка,
+    scroll_down() листает к следующему экрану списка."""
+
+    def back(self, wait: float = 0) -> None:
+        self.i = 0
+
+    def scroll_down(self, n: int = 1) -> None:
+        self.i = min(self.i + n, len(self.screens) - 1)
+
+    def scroll_up(self, n: int = 1) -> None:
+        self.i = max(self.i - n, 0)
+
+
+VISIT_FULL = "Посетите раздел с ароматическими свечами диффузорами"
+VISIT_CUT = "Посетите раздел с ароматическими свечами…"
+
+
+def two_screen_list() -> list[dict]:
+    """Экран 1 — только не-visit карточка, экран 2 — нужное задание."""
+    return [
+        {"xml": LIST_XML,
+         "nodes": [node("morkovka", 880, 72, 950, 1030),
+                   node("Добавьте любой товар в корзину", 900, 102)],
+         "img": 10},
+        {"xml": LIST_XML,
+         "nodes": [node("morkovka", 1220, 72, 950, 1030),
+                   node(VISIT_FULL, 1240, 120)],
+         "img": 11},
+    ]
+
+
+def test_same_card_truncated():
+    assert vt.same_card(VISIT_CUT, VISIT_FULL), "обрезанный заголовок не совпал"
+    assert not vt.same_card("Добавьте любой товар в корзину", VISIT_FULL)
+    assert not vt.same_card("Посетите раздел с книгами", VISIT_FULL)
+    assert not vt.same_card("Посетите", VISIT_FULL)
+    print("ok: обрезанный заголовок карточки сопоставляется с полным")
+
+
+def test_locate_scrolls_to_card():
+    ui = ScrollingUi(two_screen_list())
+    patch_screenshot(ui)
+    hit = vt.locate_card(FakeGame(ui), VISIT_CUT)
+    assert hit is not None, "карточка не найдена прокруткой"
+    assert vt.is_visit(hit["title"]), hit
+    assert hit["y"] == 1240 + 60, hit
+    print("ok: карточка ищется прокруткой и читается в свежем кадре")
+
+
+def test_locate_absent_returns_none():
+    ui = ScrollingUi(two_screen_list()[:1])       # visit-карточки нет вообще
+    patch_screenshot(ui)
+    assert vt.locate_card(FakeGame(ui), VISIT_CUT) is None
+    print("ok: если карточки нет — None, без тапов")
+
+
+def test_do_visit_after_scroll():
+    """Регресс 3 ноября: карточка со второго экрана списка должна тапаться."""
+    screens = two_screen_list() + [sheet_screen(with_action=True), section_screen(),
+                                   two_screen_list()[:1]]
+    ui = ScrollingUi(screens)
+    patch_screenshot(ui)
+
+    def after_tap(u, x, y):
+        if y == 1300:              # тап по карточке
+            u.i = 2
+        elif y == 2146:            # кнопка «ПОСЕТИТЬ РАЗДЕЛ»
+            u.i = 3
+        u.scroll_down = lambda n=1: None
+
+    ui.after_tap = after_tap
+    card = {"title": VISIT_CUT, "key": vt.key_of(VISIT_CUT), "x": 540, "y": 1300,
+            "h": 120, "visit": True}
+    res = vt.do_visit(FakeGame(ui), card, apply=True)
+    assert res == "done", res
+    assert (540, 1300) in ui.taps, ui.taps
+    assert any(t[1] == 2146 for t in ui.taps), ui.taps
+    print("ok: задание со второго экрана списка выполнено полностью")
+
+
+# --- OCR-фолбэк: список читается зрением, когда a11y пуст (3 ноября) --------
+
+FONT = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
+TASKS = [
+    ("Посетите раздел с книгами для детей", "5", "23:36:19"),
+    ("Купите одежду и носки бренда Omsa", "7 500", "23:36:19"),
+    ("Посетите раздел с канцтоварами", "5", "23:36:19"),
+]
+
+
+def tasks_image(rows=TASKS) -> Image.Image:
+    """Экран списка заданий: шапка с табами + карточки (иконка, заголовок, награда)."""
+    from PIL import ImageDraw, ImageFont
+
+    img = Image.new("RGB", (1080, 2400), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    f_head = ImageFont.truetype(FONT, 60)
+    f_title = ImageFont.truetype(FONT, 46)
+    f_small = ImageFont.truetype(FONT, 40)
+    d.text((400, 600), "ЗАДАНИЯ", font=f_head, fill=(20, 20, 20))
+    for i, tab in enumerate(("Активные", "Выполненные", "Архив")):
+        d.text((60 + i * 330, 720), tab, font=f_small, fill=(20, 20, 20))
+    y = 900
+    for title, reward, timer in rows:
+        d.rectangle([60, y - 60, 160, y + 60], fill=(60, 90, 200))
+        d.text((190, y - 25), title, font=f_title, fill=(15, 15, 15))
+        d.text((900, y - 25), reward, font=f_small, fill=(15, 15, 15))
+        d.text((190, y + 60), timer, font=f_small, fill=(120, 120, 120))
+        y += 294
+    return img
+
+
+class SilentUi(FakeUi):
+    """a11y отдаёт только шапку — содержимого списка в дереве нет."""
+
+    def __init__(self, img, screens=1):
+        super().__init__([{"xml": "<x>Морковск Home Перейти вверх</x>", "nodes": [], "img": 0}] * screens)
+        self.img = img
+
+    def refresh(self, retries: int = 1):
+        return self.xml
+
+
+def test_ocr_screen_is_tasks():
+    vt.ocr_available = lambda: True
+    assert vt.screen_is_tasks(tasks_image()), "список не распознан по OCR"
+    empty = Image.new("RGB", (1080, 2400), (255, 255, 255))
+    assert not vt.screen_is_tasks(empty)
+    print("ok: экран списка опознаётся по OCR, пустой экран — нет")
+
+
+def test_ocr_cards():
+    cards = vt.ocr_cards(tasks_image())
+    titles = [c["title"] for c in cards]
+    assert len(cards) == 3, titles
+    visits = [c for c in cards if c["visit"]]
+    assert len(visits) == 2, titles
+    assert all(c["src"] == "ocr" for c in cards)
+    assert 850 < cards[0]["y"] < 1000, cards[0]
+    print("ok: карточки и их координаты читаются по OCR, «Посетите» отделены")
+
+
+def test_ocr_cards_do_not_take_second_line():
+    """Вторая строка заголовка и таймер не должны становиться карточками."""
+    titles = [c["title"] for c in vt.ocr_cards(tasks_image())]
+    assert not any("23:36" in t for t in titles), titles
+    print("ok: таймеры и прочий текст не считаются карточками")
+
+
+def test_list_cards_falls_back_to_ocr():
+    img = tasks_image()
+    ui = SilentUi(img)
+    vt.screenshot = lambda: img
+    cards, src = vt.list_cards(FakeGame(ui))
+    assert src == "ocr" and len(cards) == 3, (src, cards)
+    print("ok: пустой a11y → карточки читаются OCR-ом")
+
+
 if __name__ == "__main__":
     test_classification()
     test_non_visit_never_tapped()
     test_sheet_without_action_is_skipped()
     test_visit_flow_completes()
     test_dry_run_no_taps()
+    test_same_card_truncated()
+    test_locate_scrolls_to_card()
+    test_locate_absent_returns_none()
+    test_do_visit_after_scroll()
+    test_ocr_screen_is_tasks()
+    test_ocr_cards()
+    test_ocr_cards_do_not_take_second_line()
+    test_list_cards_falls_back_to_ocr()
     print("все тесты прошли")

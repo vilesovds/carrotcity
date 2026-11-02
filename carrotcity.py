@@ -16,6 +16,7 @@ carrotcity — автоматизация игры «Морковск» в пр�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -197,9 +198,58 @@ class Ui:
 
     @property
     def in_game(self) -> bool:
-        """Экран игры «Морковск» (не путать с профилем Ozon)."""
+        """Экран игры «Морковск» (не путать с профилем Ozon).
+
+        Раньше здесь хватало любого из маркеров, и профиль Ozon попадал в
+        «игру» из-за рекламной карточки «Джекпот 30 млн ₽» — из-за этого
+        навигация ходила между профилем и главной по кругу (3 ноября).
+        Теперь признак один: заголовок «Морковск» в шапке игры либо плитки
+        разделов на главной.
+        """
+        if self.on_game_home:
+            return True
+        return any(flat_label(n.text or n.desc) == flat_label(MORKOVSK_TITLE) for n in self._nodes)
+
+    # «ФОРТУНАТА» — второй барабан (билеты «Джекпот»). Сверху у неё тоже
+    # написано «Морковск», жёлтая кнопка «КУПИТЬ БИЛЕТ ЗА 55» попадает под
+    # правило «главный экран игры», а плиток «Лукошко/Задания» нет вообще.
+    # Проверено 3 ноября: BACK с неё возвращает на главный экран «Морковска».
+    FORTUNATA_MARKERS = ("фортуната", "ваши билеты", "как играть", "купить билет")
+
+    @property
+    def on_fortunata(self) -> bool:
         low = self._xml.lower()
-        return any(m in low for m in self.GAME_MARKERS)
+        return sum(1 for m in self.FORTUNATA_MARKERS if m in low) >= 2
+
+    # Плитки разделов — только на главном экране игры. На подстраницах
+    # («ФОРТУНАТА», «ВАШИ МОРКОВКИ», список заданий) их нет, зато сверху
+    # всегда есть «Морковск» — тап по нему ведёт на главную (проверено 3 ноября).
+    GAME_TILES = ("лукошко", "задания", "розыгрыши", "итоги")
+
+    @property
+    def on_game_home(self) -> bool:
+        labels = {flat_label(n.text or n.desc) for n in self._nodes}
+        return sum(1 for t in self.GAME_TILES if t in labels) >= 3
+
+    @property
+    def game_title_node(self):
+        """«Морковск» в шапке игры — ссылка на главную страницу."""
+        for n in self._nodes:
+            if flat_label(n.text or n.desc) == MORKOVSK_TITLE.lower() and n.center[1] < 320:
+                return n
+        return None
+
+    def screen_sig(self) -> str:
+        """Сигнатура экрана по дереву a11y (для защиты от зацикливания)."""
+        labels = sorted(flat_label(n.text or n.desc) for n in self._nodes if (n.text or n.desc))
+        return hashlib.md5(("|".join(labels) + self._xml[:2000]).encode()).hexdigest()
+
+    def escape_fortunata(self) -> bool:
+        """Уйти с «ФОРТУНАТЫ» назад в «Морковск». True, если экран был её."""
+        if not self.on_fortunata:
+            return False
+        self.back(wait=3)
+        return True
 
     @property
     def spinning(self) -> bool:
@@ -343,12 +393,29 @@ class Ui:
 OZON_YELLOW = (255, 197, 36)   # цвет больших кнопок в «Морковске»
 
 
-def screenshot():
-    """Скриншот экрана как PIL.Image (RGB)."""
+def flat_label(s: str) -> str:
+    """Нормализация текста/описания узла для сравнений."""
+    return re.sub(r"\s+", " ", (s or "").replace("\u00a0", " ")).strip().lower()
+
+
+def screenshot(tries: int = 3):
+    """Скриншот экрана как PIL.Image (RGB).
+
+    `adb exec-out screencap` изредка отдаёт обрезанный/пустой поток —
+    тогда PIL падает с UnidentifiedImageError. Повторяем, а не валим весь
+    прогон: на живом прогоне 3 ноября это ломало выполнение заданий.
+    """
     from PIL import Image
 
-    raw = adb("exec-out", "screencap", "-p", binary=True)
-    return Image.open(io.BytesIO(raw)).convert("RGB")
+    last: Exception | None = None
+    for i in range(tries):
+        raw = adb("exec-out", "screencap", "-p", binary=True)
+        try:
+            return Image.open(io.BytesIO(raw)).convert("RGB")
+        except Exception as exc:                     # noqa: BLE001
+            last = exc
+            time.sleep(0.7 * (i + 1))
+    raise RuntimeError(f"screencap не дал картинку за {tries} попытки: {last}")
 
 
 def find_yellow_button(img, y_from: float = 0.45, min_cover: float = 0.5, min_height: int = 40):
@@ -465,25 +532,55 @@ class CarrotCity:
     # координатам. Значение проверено на 1080×2400 при профиле, прокрученном вверх.
     JACKPOT_FALLBACK = (0.50, 0.42)
 
-    def goto_morkovsk(self, attempts: int = 5) -> bool:
+    def goto_morkovsk(self, attempts: int = 8) -> bool:
         """Довести приложение до главного экрана игры «Морковск».
 
-        Порядок: проверить, что мы уже в игре → поднять приложение в фокус →
-        открыть вкладку «Мой Ozon» (content-desc) → тап по карточке «Джекпот»
-        (по тексту, а если её нет в дереве — по координатам).
+        Порядок действий:
+          1) уже на главной игры (видны плитки Лукошко/Задания/…) — готово;
+          2) игра открыта, но не на главной (например «ФОРТУНАТА») — тап по
+             «Морковск» в шапке, иначе BACK;
+          3) не в игре — поднять приложение, профиль «Мой Ozon» → «Джекпот».
 
-        Если ничего не вышло, возвращаем False: тогда игру нужно открыть
-        вручную (профиль → карточка с зайцем), остальное скрипт сделает сам.
+        3 ноября выяснилось: игра помнит последнюю страницу, поэтому вход из
+        профиля может сразу открыть «ФОРТУНАТУ», а BACK с неё выкидывает в
+        профиль — получался бесконечный цикл. От него защищает сигнатура
+        экрана: дважды одно и то же действие не повторяем, вместо этого
+        перезапускаем приложение.
         """
         state = load_state()
         fx, fy = self.JACKPOT_FALLBACK
+        done: dict[str, int] = {}
         for _ in range(attempts):
             self.ui.wake()
             self.ui.refresh()
 
-            if self.ui.has(MORKOVSK_TITLE):
+            if self.ui.on_game_home:
                 self.log("• в «Морковске»")
+                state.pop("jackpot_tap_failed", None)
+                save_state(state)
                 return True
+
+            sig = self.ui.screen_sig()
+            done[sig] = done.get(sig, 0) + 1
+            if done[sig] > 2:
+                self.log("• экран повторяется — перезапускаю приложение")
+                self.ui.restart_app()
+                done.clear()
+                continue
+
+            if self.ui.in_game:
+                title = self.ui.game_title_node
+                if self.ui.on_fortunata or title:
+                    if title and done[sig] == 1:
+                        self.log("• подстраница игры — тап по «Морковск» в шапке")
+                        self.ui.tap_node(title, wait=4)
+                        continue
+                    self.log("• подстраница игры — BACK")
+                    self.ui.back(wait=3)
+                    continue
+                self.log("• игра открыта, но не на главной — BACK")
+                self.ui.back(wait=3)
+                continue
 
             if self.ui.foreground() != APP_PACKAGE:
                 self.log("• приложение не на переднем плане — запускаю")
@@ -508,24 +605,21 @@ class CarrotCity:
                 tx, ty = int(self.ui.w * fx), int(self.ui.h * fy)
                 self.log(f"• тап по координатам карточки «Джекпот» ({tx},{ty})")
                 self.ui.tap(tx, ty, wait=5)
-                self.ui.refresh()
-                if self.ui.has(MORKOVSK_TITLE):
-                    continue
-                state["jackpot_tap_failed"] = True
-                save_state(state)
-                break
+                continue
 
             self.log("• непонятный экран — перезапуск приложения")
             self.ui.restart_app()
 
         self.ui.refresh()
-        if self.ui.has(MORKOVSK_TITLE):
+        if self.ui.on_game_home:
             state.pop("jackpot_tap_failed", None)
             save_state(state)
             return True
+        state["jackpot_tap_failed"] = True
+        save_state(state)
         self.log(
             "! не смог сам открыть «Морковск».\n"
-            "  Откройте игру вручную: вкладка «Мой Ozon» → карточка «Джекпот 15 млн ₽»\n"
+            "  Откройте игру вручную: вкладка «Мой Ozon» → карточка «Джекпот 30 млн ₽»\n"
             "  (или тап по зайцу), затем запустите команду снова — дальше скрипт справится."
         )
         return False

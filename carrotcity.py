@@ -290,6 +290,19 @@ class Ui:
             return max(found, key=lambda n: n.h)
         return found[0]
 
+    def find_label(self, *names: str, min_h: int = 20) -> Node | None:
+        """Узел, у которого текст или описание РОВНО равно одному из имён.
+
+        Нужно для плиток «Морковска»: подпись «Лукошко» мелкая (h≈36 px),
+        а `find()` ищет подстроку и не различает «Лукошко» и
+        «ВЕРНУТЬСЯ В ЛУКОШКО».
+        """
+        want = {flat_label(n) for n in names}
+        for n in self._nodes:
+            if n.h > min_h and flat_label(n.text or n.desc) in want:
+                return n
+        return None
+
     def find_button(self, *keys: str, startswith: bool = False) -> Node | None:
         """Кнопка с текстом; берём самую высокую — в дереве бывают дубли 2px.
 

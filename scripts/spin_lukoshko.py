@@ -298,8 +298,12 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
         if find_spin_button(game, img):
             return True
         game.ui.refresh()
-        if on_tasks_list(game.ui):
-            game.ui.back(wait=2)
+        if game.ui.in_game and not game.ui.on_game_home:
+            # Подстраница игры (список заданий, «ФОРТУНАТА»): BACK у SPA снимает
+            # историю маршрутов по одному, поэтому выходим на главную осознанно.
+            game.log("• мы на подстранице игры — выходим на главную")
+            if not game.goto_morkovsk():
+                return False
             continue
         back = read_return(img, game.ui)
         if back:
@@ -311,8 +315,8 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
             game.log(f"• тап по плитке «Лукошко» (OCR: {tile.text[:24]!r} @ {tile.cx},{tile.cy})")
             game.ui.tap(tile.cx, tile.cy, wait=5)
             continue
-        a11y_tile = game.ui.find("лукошко")
-        if a11y_tile and a11y_tile.h > 40:
+        a11y_tile = game.ui.find_label("лукошко")
+        if a11y_tile:
             game.log("• тап по плитке «Лукошко» (a11y)")
             game.ui.tap_node(a11y_tile, wait=5)
             continue

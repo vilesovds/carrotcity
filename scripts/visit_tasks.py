@@ -204,11 +204,7 @@ def game_tile(game, name: str):
     Подпись на плитке мелкая (h≈36 px), поэтому порог низкий — а вот
     сравнение строгое: `find("задания")` подстрокой ничего не гарантирует.
     """
-    name = flat(name)
-    for n in game.ui.nodes:
-        if n.h > 20 and flat(n.text or n.desc) == name:
-            return n
-    return None
+    return game.ui.find_label(name)
 
 
 def open_tasks_list(game, tries: int = 4) -> bool:

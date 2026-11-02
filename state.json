@@ -1,6 +1,6 @@
 {
-  "spins_total": 8,
-  "free_spin_used_on": "2026-11-02",
+  "spins_total": 9,
+  "free_spin_used_on": "2026-11-03",
   "prizes": [
     {
       "date": "2026-11-02",
@@ -42,6 +42,11 @@
       "date": "2026-11-02",
       "title": "СКИДКА 26% НА ПОСУДУ TEFAL",
       "cost": 7
+    },
+    {
+      "date": "2026-11-03",
+      "title": "СКИДКА 20% НА СРЕДСТВА ДЛЯ УХОДА ЗА ОБУВЬЮ",
+      "cost": 0
     }
   ],
   "spin_price": 7

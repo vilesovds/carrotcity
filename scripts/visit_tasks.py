@@ -228,9 +228,11 @@ def open_tasks_list(game, tries: int = 4) -> bool:
                 game.ui.tap(374, 1640, wait=3)   # плитка «Задания» (AGENTS §8.2)
         else:
             return False
-        game.ui.refresh()
-        if on_screen_list(game):
-            return True
+        for _ in range(3):                 # страница рисуется не мгновенно
+            game.ui.refresh()
+            if on_screen_list(game):
+                return True
+            time.sleep(2)
         print(f"  [{i}] не удалось открыть список заданий")
     return False
 
@@ -477,6 +479,10 @@ def run(max_tasks: int, apply: bool) -> int:
 
     print("\nитог: " + ", ".join(f"{k}={v}" for k, v in stats.items()))
     print("выполнено заданий «Посетите»: " + str(stats["done"]))
+    game.ui.refresh()
+    bal = game.ui.balance()
+    if bal is not None:
+        print(f"баланс морковок: {bal}")
     return 0 if stats["failed"] == 0 else 1
 
 

@@ -109,6 +109,9 @@ def main() -> int:
     if args.only in (None, "bonus"):
         def bonus() -> bool:
             res = game.claim_bonus_modal()
+            if res == "absent":
+                # модалка не появилась — бонус, возможно, в карточке списка заданий
+                res = tasks.claim_bonus_card(game, apply=apply)
             print(f"• ежедневный бонус: {res}")
             return res in ("claimed", "absent")
         results["бонус"] = stage("бонус", bonus)

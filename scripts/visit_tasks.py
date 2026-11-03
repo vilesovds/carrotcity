@@ -217,6 +217,45 @@ def on_screen_list(game) -> bool:
     return read_list(game)[0]
 
 
+def claim_bonus_card(game, apply: bool = True) -> str:
+    """Ежедневный бонус из карточки «Заходите в Морковск …» в «Активных».
+
+    5 ноября выяснилось: бонус живёт НЕ в модалке-канвасе, а в карточке наверху
+    списка заданий — жёлтая карточка «Заходите в Морковск каждый день и
+    забирайте морковки» с синей кнопкой «ЗАБРАТЬ» справа от второй строки
+    (центр ≈ (876,955) на 1080×2400). Карточка держится в списке, пока не
+    заберёшь; a11y список обычно не отдаёт → кнопку ищем OCR-ом.
+
+    Возвращает: claimed | absent | dry | failed.
+    """
+    if not open_tasks_list(game):
+        return "failed"
+    img = screenshot()
+    btn = None
+    node = None if game.ui.stale else game.ui.find_label("забрать", min_h=40)
+    if node:
+        btn = {"x": node.center[0], "y": node.center[1], "src": "a11y"}
+    if btn is None:
+        title_y = None
+        for line in ocr.ocr_best(img.crop((0, 820, img.width, 1350)), psm=6):
+            if "заходите в морков" in flat(line.text):
+                title_y = line.cy + 820
+                break
+        if title_y:
+            crop = img.crop((500, title_y - 40, img.width, title_y + 90))
+            for line in ocr.ocr_lines(crop, psm=7, upscale=4, threshold=150):
+                if "забрать" in flat(line.text):
+                    btn = {"x": line.cx + 500, "y": line.cy + title_y - 40, "src": "ocr"}
+                    break
+    if btn is None:
+        return "absent"
+    print(f"  · ежедневный бонус (карточка): «ЗАБРАТЬ» @ ({btn['x']},{btn['y']}, {btn['src']})")
+    if not apply:
+        return "dry"
+    game.ui.tap(btn["x"], btn["y"], wait=3)
+    return "claimed"
+
+
 def tap_tile(game, name: str) -> bool:
     """Тап по плитке раздела, найденной OCR-ом (у неё нет текста в a11y)."""
     try:

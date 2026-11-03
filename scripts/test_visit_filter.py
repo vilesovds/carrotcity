@@ -407,6 +407,43 @@ def test_list_cards_falls_back_to_ocr():
     print("ok: пустой a11y → карточки читаются OCR-ом")
 
 
+def bonus_card_image() -> Image.Image:
+    """Жёлтая карточка «Заходите в Морковск …» с синей кнопкой «ЗАБРАТЬ» справа."""
+    from PIL import ImageDraw, ImageFont
+
+    img = Image.new("RGB", (1080, 2400), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    d.rectangle([40, 860, 1040, 1230], fill=(255, 210, 80))            # карточка
+    f = ImageFont.truetype(FONT, 48)
+    d.text((170, 890), "Заходите в Морковск", font=f, fill=(30, 30, 30))
+    d.text((170, 945), "каждый день и забирайте морковки", font=f, fill=(30, 30, 30))
+    d.rectangle([738, 895, 1014, 1015], fill=(16, 0, 128))             # кнопка
+    fbtn = ImageFont.truetype(FONT, 46)
+    w = d.textlength("ЗАБРАТЬ", font=fbtn)
+    d.text((738 + (276 - w) / 2, 915), "ЗАБРАТЬ", font=fbtn, fill=(255, 255, 255))
+    return img
+
+
+def test_bonus_card_button_found():
+    """Кнопка «ЗАБРАТЬ» в карточке бонуса находится справа от заголовка."""
+    import carrotcity_ocr as ocr
+
+    img = bonus_card_image()
+    title_y = None
+    for line in ocr.ocr_best(img.crop((0, 820, 1080, 1350)), psm=6):
+        if "заходите в морков" in vt.flat(line.text):
+            title_y = line.cy + 820
+            break
+    assert title_y is not None, "заголовок карточки не найден"
+    crop = img.crop((500, title_y - 40, 1080, title_y + 90))
+    found = [l for l in ocr.ocr_lines(crop, psm=7, upscale=4, threshold=150)
+             if "забрать" in vt.flat(l.text)]
+    assert found, "кнопка «ЗАБРАТЬ» не найдена"
+    x = found[0].cx + 500
+    assert 700 < x < 1050, x
+    print("ok: кнопка «ЗАБРАТЬ» в карточке бонуса находится по OCR")
+
+
 if __name__ == "__main__":
     test_classification()
     test_non_visit_never_tapped()
@@ -422,4 +459,5 @@ if __name__ == "__main__":
     test_ocr_cards()
     test_ocr_cards_do_not_take_second_line()
     test_list_cards_falls_back_to_ocr()
+    test_bonus_card_button_found()
     print("все тесты прошли")

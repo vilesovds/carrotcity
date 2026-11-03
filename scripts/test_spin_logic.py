@@ -154,6 +154,31 @@ def test_unreadable_price_keeps_button():
     print("ok: нечитаемая цена не выбрасывает кнопку, подпись таймера не кнопка")
 
 
+def test_prize_title_skips_chrome():
+    """Название приза не должно браться из строки состояния или заголовка «Призы»."""
+    from PIL import ImageDraw, ImageFont
+
+    img = Image.new("RGB", (1080, 2400), BG)
+    d = ImageDraw.Draw(img)
+    f = ImageFont.truetype(FONT, 44)
+    d.text((60, 40), "01:41 @ 100%", font=f, fill=(255, 255, 255))      # шторка
+    d.text((80, 1000), "СКИДКА 20% НА СЛАДОСТИ", font=f, fill=(255, 255, 255))
+    d.text((300, 640), "Призы", font=f, fill=(255, 255, 255))
+
+    class Ui:
+        stale = True
+        nodes: list = []
+
+    class G:
+        ui = Ui()
+        def log(self, *_a):
+            pass
+
+    title = sl.prize_title(G(), img, refresh=False)
+    assert "СЛАДОСТИ" in title, title
+    print("ok: приз читается не из строки состояния и не из заголовка «Призы»")
+
+
 if __name__ == "__main__":
     test_bands()
     test_parse_label_tolerates_ocr_noise()
@@ -164,4 +189,5 @@ if __name__ == "__main__":
     test_attempts_over_screen()
     test_tile_exact_match()
     test_unreadable_price_keeps_button()
+    test_prize_title_skips_chrome()
     print("все тесты прошли")

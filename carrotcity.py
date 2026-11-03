@@ -431,6 +431,23 @@ class Ui:
 OZON_YELLOW = (255, 197, 36)   # цвет больших кнопок в «Морковске»
 
 
+BONUS_RE = re.compile(r"ежедневн", re.I)          # «ЕЖЕДНЕВНЫЕ МОРКОВКИ»
+
+
+def bonus_modal_on(img) -> bool:
+    """Открыта модалка «ЕЖЕДНЕВНЫЕ МОРКОВКИ» (canvas — в a11y её обычно нет).
+
+    Признак только по OCR: слово «ЕЖЕДНЕВН…» в верхней трети экрана.
+    Модалка появляется при входе в игру один раз в сутки и перекрывает главную,
+    поэтому без её обработки навигация уходила в «непонятный экран» и
+    перезапуск приложения (3 ноября).
+    """
+    import carrotcity_ocr as ocr
+
+    head = img.crop((0, int(img.height * 0.08), img.width, int(img.height * 0.32)))
+    return any(BONUS_RE.search(line.text) for line in ocr.ocr_best(head, psm=6))
+
+
 def flat_label(s: str) -> str:
     """Нормализация текста/описания узла для сравнений."""
     return re.sub(r"\s+", " ", (s or "").replace("\u00a0", " ")).strip().lower()
@@ -620,6 +637,11 @@ class CarrotCity:
                 self.ui.back(wait=3)
                 continue
 
+            res = self.claim_bonus_modal()
+            if res != "absent":
+                self.log(f"• ежедневный бонус: {res}")
+                continue
+
             if self.ui.ocr_header_game():
                 # a11y пуст (бывает на экранах колеса), но мы точно в игре —
                 # «Морковск» в шапке это ссылка домой
@@ -701,6 +723,41 @@ class CarrotCity:
             self.ui.scroll_down()
         self.ui.refresh()
         return self.ui.has("ЗАДАНИЯ")
+
+    # -- ежедневный бонус (модалка) --
+    def claim_bonus_modal(self) -> str:
+        """Забрать бонус из модалки «ЕЖЕДНЕВНЫЕ МОРКОВКИ».
+
+        Возвращает: claimed | absent | dry | failed.
+        Кнопка ищется в a11y (иногда она там есть) и OCR-ом (канвас).
+        """
+        import carrotcity_ocr as ocr
+
+        img = screenshot()
+        btn = None
+        node = self.ui.find_label("забрать", min_h=40)
+        if node:
+            btn = {"x": node.center[0], "y": node.center[1], "src": "a11y"}
+        elif bonus_modal_on(img):
+            line = next((l for l in ocr.ocr_best(img, psm=6)
+                         if flat_label(l.text).startswith("забрать")), None)
+            if line is None:
+                self.log("• модалка бонуса есть, но «ЗАБРАТЬ» не прочиталась")
+                return "failed"
+            btn = {"x": line.cx, "y": line.cy, "src": "ocr"}
+        else:
+            return "absent"
+
+        self.log(f"• ежедневный бонус: жму «ЗАБРАТЬ» @ ({btn['x']},{btn['y']}, {btn['src']})")
+        if self.dry_run:
+            return "dry"
+        self.ui.tap(btn["x"], btn["y"], wait=3)
+        after = screenshot()
+        if bonus_modal_on(after) or self.ui.find_label("в лукошко", min_h=40):
+            self.log("• бонус забран (модалка показывает итог)")
+        else:
+            self.log("• после тапа модалки не видно — возможно, уже было забрано")
+        return "claimed"
 
     # -- задания --
     def claim_daily_bonus(self) -> bool:

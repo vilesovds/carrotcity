@@ -47,6 +47,13 @@ DONE_RE = re.compile(r"(попыт\w*\s+на\s+сегодня|попыт\w*\s+з
 RETURN_RE = re.compile(r"(вернуться|вернутся|закрыть|понятно|продолжить|к лукошку)", re.I)
 IDENT = re.compile(r"^[a-z0-9_.\-]{3,}$", re.I)     # имена картинок/иконок
 STATUS_BAR = re.compile(r"\d{1,2}:\d{2}.*(%|₽|@)", re.I)   # «01:20 @ 100%» из шторки
+PRIZE_HEADER = re.compile(r"^\W*(призы|призами|призов|ваши билеты|лукошко)\b", re.I)
+
+
+def looks_like_text(s: str) -> bool:
+    """Похоже ли на осмысленный текст приза (а не «68$ &% Призы» от OCR)."""
+    letters = sum(1 for c in s if c.isalpha())
+    return len(s) >= 6 and letters / len(s) >= 0.55
 CHROME = (
     "морковск", "подробнее о призе", "поймать", "поделиться", "закрыть",
     "условия", "скидка действует", "морковки", "home", "перейти вверх",
@@ -205,24 +212,34 @@ def find_spin_button(game, img=None) -> dict | None:
 
 
 def prize_title(game, img=None, refresh: bool = True) -> str:
-    """Название приза: сначала a11y, иначе OCR верхней части экрана."""
-    if refresh:
-        game.ui.refresh()
-    if not game.ui.stale:
-        cands = []
-        for n in game.ui.nodes:
-            if not n.visible or n.h < 100:
-                continue
-            text = n.text.strip()
-            low = text.lower()
-            if len(text) < 6 or any(c in low for c in CHROME):
-                continue
-            if IDENT.match(text):        # curaprox_1, kitfort_7 — это не приз
-                continue
-            cands.append((n.center[1], text))
-        if cands:
-            cands.sort()
-            return cands[0][1]
+    """Название приза: сначала a11y, иначе OCR верхней части экрана.
+
+    Экран приза дорисовывается 1–2 с после остановки колеса, поэтому дамп
+    пробуем несколько раз: на живом прогоне 4 ноября без этого половина
+    призов читалась как «68$ &% Призы» из шапки.
+    """
+    for attempt in range(3 if refresh else 1):
+        if refresh:
+            game.ui.refresh()
+        if not game.ui.stale:
+            cands = []
+            for n in game.ui.nodes:
+                if not n.visible or n.h < 100:
+                    continue
+                text = n.text.strip()
+                low = text.lower()
+                if len(text) < 6 or any(c in low for c in CHROME):
+                    continue
+                if IDENT.match(text):    # curaprox_1, kitfort_7 — это не приз
+                    continue
+                if not looks_like_text(text):
+                    continue
+                cands.append((n.center[1], text))
+            if cands:
+                cands.sort()
+                return cands[0][1]
+        if attempt < 2 and refresh:
+            time.sleep(1.5)
     img = img or screenshot()
     for line in ocr.ocr_best(img, psm=6):
         low = line.text.strip().lower()
@@ -230,6 +247,8 @@ def prize_title(game, img=None, refresh: bool = True) -> str:
             continue
         if line.cy < img.size[1] * 0.10 or STATUS_BAR.search(low):
             continue                 # строка состояния телефона, а не приз
+        if PRIZE_HEADER.match(low) or not looks_like_text(low):
+            continue                 # «Призы»/«ВАШИ БИЛЕТЫ» — заголовки экрана
         if line.cy < img.size[1] * 0.6:
             return line.text.strip()
     return "?"
@@ -339,6 +358,7 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
         back = read_return(img, game.ui)
         if back:
             # «ВЕРНУТЬСЯ В ЛУКОШКО» / «ЗАКРЫТЬ» — экран выплаты после спина
+            misses = 0
             game.log(f"• промежуточный экран: жму «{back['text'][:28]}» ({back['src']})")
             game.ui.tap(back["x"], back["y"], wait=2.5)
             continue
@@ -431,6 +451,7 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             back = read_return(img, game.ui)
             if back and returns < 3:
                 returns += 1
+                misses = 0                 # после возврата экран другой — счёт заново
                 log(f"• промежуточный экран: жму «{back['text'][:28]}» ({back['src']})")
                 game.ui.tap(back["x"], back["y"], wait=2.5)
                 continue
@@ -490,6 +511,13 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
         if nxt and nxt.get("cost") is not None and nxt.get("cost_src") == "a11y":
             state["spin_price"] = nxt["cost"]
         log(f"   выпало: «{prize[:60]}»  ({time.time() - t0:.1f} с)")
+
+        if until_done:
+            game.ui.refresh()
+            bal = game.ui.balance()
+            if bal is not None:
+                budget = spent + bal      # призы-морковки снова можно тратить
+                log(f"• --until-done: баланс {bal} 🥕 → бюджет {budget}")
 
         state.setdefault("prizes", []).append({"date": today(), "title": prize, "cost": cost})
         state["spins_total"] = int(state.get("spins_total", 0)) + 1

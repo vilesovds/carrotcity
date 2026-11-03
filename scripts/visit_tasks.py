@@ -277,7 +277,7 @@ def to_top(game, rounds: int = 6) -> bool:
     уводил на главную игры (а не «сбрасывал к началу»), после чего список
     приходилось открывать заново — это стоило по 25–30 с на задание.
     """
-    for _ in range(rounds):
+    for i in range(rounds):
         img = screenshot()
         ok, cards = ocr_list(img)
         if not ok:
@@ -285,7 +285,7 @@ def to_top(game, rounds: int = 6) -> bool:
         blob = " ".join(flat(line.text) for line in
                         ocr.ocr_best(img.crop((0, 0, img.width, int(img.height * 0.36))), psm=6))
         if "активн" in blob and "выполненн" in blob:
-            return True                 # табы видны только в начале списка
+            return i > 0                # True — список был прокручен и мы его подняли
         game.ui.scroll_up(1)
         game.ui.stale = True
     return True
@@ -511,7 +511,9 @@ def run(max_tasks: int, apply: bool) -> int:
             # могли пропустить карточку выше по списку — один раз поднимаемся в начало
             wrapped = True
             print("поднимаюсь в начало списка (второй проход)")
-            to_top(game)
+            if not to_top(game):
+                print("список уже был в начале — заданий «Посетите» больше нет")
+                break
             continue
         if card is None:
             print("видимых заданий «Посетите» больше нет")

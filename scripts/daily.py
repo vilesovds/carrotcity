@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Один полный прогон «Морковска» — без участия человека.
+
+Порядок:
+  1) навигация: поднять Ozon и открыть игру «Морковск»;
+  2) ежедневный бонус: модалка «ЕЖЕДНЕВНЫЕ МОРКОВКИ» → «ЗАБРАТЬ»;
+  3) задания «Посетите раздел …» (без покупок);
+  4) спины в «Лукошке»: бесплатный + платные, пока есть морковки и попытки;
+  5) итог: сколько заданий сделано, сколько спинов, баланс.
+
+Ничего не спрашивает и не ждёт подтверждений (правило из AGENTS §15).
+
+Запуск:
+    ./.venv/bin/python scripts/daily.py             # боевой прогон
+    ./.venv/bin/python scripts/daily.py --plan      # ничего не нажимать
+    ./.venv/bin/python scripts/daily.py --only tasks
+    ./.venv/bin/python scripts/daily.py --max-tasks 5 --max-spins 30
+
+Лог пишется в logs/daily-YYYY-MM-DD.log (папка в .gitignore).
+Расписание (по желанию, после 00:05 MSK):
+    5 0 * * * cd /home/dmitry/git/carrotcity && ./.venv/bin/python scripts/daily.py >> logs/cron.log 2>&1
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+import traceback
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, HERE)
+
+from carrotcity import CarrotCity  # noqa: E402
+
+LOG_DIR = os.path.join(ROOT, "logs")
+
+
+class Tee:
+    """Печатать в консоль и в файл одновременно."""
+
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, data: str) -> None:
+        for s in self.streams:
+            s.write(data)
+            s.flush()
+
+    def flush(self) -> None:
+        for s in self.streams:
+            s.flush()
+
+
+def open_log() -> tuple[object, str]:
+    os.makedirs(LOG_DIR, exist_ok=True)
+    path = os.path.join(LOG_DIR, f"daily-{datetime.now():%Y-%m-%d}.log")
+    return open(path, "a", encoding="utf-8"), path
+
+
+def stage(name: str, fn) -> bool:
+    """Выполнить этап так, чтобы его падение не ломало остальные."""
+    print(f"\n=== {name} ===")
+    t0 = time.time()
+    try:
+        ok = fn()
+    except Exception:                                    # noqa: BLE001
+        print(f"✗ этап «{name}» упал:\n{traceback.format_exc()}")
+        return False
+    print(f"=== {name}: {'ok' if ok else 'проблема'} ({time.time() - t0:.0f} с) ===")
+    return bool(ok)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--plan", action="store_true", help="ничего не нажимать (dry-run)")
+    ap.add_argument("--only", choices=["bonus", "tasks", "spins"], help="только один этап")
+    ap.add_argument("--max-tasks", type=int, default=10, help="максимум заданий за прогон")
+    ap.add_argument("--max-spins", type=int, default=30, help="максимум спинов за прогон")
+    ap.add_argument("--no-log", action="store_true", help="не писать файл лога")
+    args = ap.parse_args()
+
+    apply = not args.plan
+    logf, path = (None, "") if args.no_log else open_log()
+    out = sys.stdout
+    if logf:
+        sys.stdout = Tee(out, logf)
+
+    print(f"\n########## daily {datetime.now():%Y-%m-%d %H:%M:%S} "
+          f"({'план' if not apply else 'боевой прогон'}) ##########")
+    if logf:
+        print(f"лог: {path}")
+
+    import spin_lukoshko as spins
+    import visit_tasks as tasks
+
+    game = CarrotCity(dry_run=not apply, verbose=True)
+    results: dict[str, bool] = {}
+
+    # 1) навигация
+    results["навигация"] = stage("навигация", lambda: game.goto_morkovsk())
+
+    # 2) бонус
+    if args.only in (None, "bonus"):
+        def bonus() -> bool:
+            res = game.claim_bonus_modal()
+            print(f"• ежедневный бонус: {res}")
+            return res in ("claimed", "absent")
+        results["бонус"] = stage("бонус", bonus)
+
+    # 3) задания
+    if args.only in (None, "tasks"):
+        results["задания"] = stage(
+            "задания",
+            lambda: tasks.run(max_tasks=args.max_tasks, apply=apply) == 0,
+        )
+
+    # 4) спины
+    if args.only in (None, "spins"):
+        results["спины"] = stage(
+            "спины",
+            lambda: spins.run(max_spins=args.max_spins, budget=None, apply=apply,
+                              until_done=True) == 0,
+        )
+
+    # 5) итог: баланс виден только на главной игры
+    game.goto_morkovsk()
+    game.ui.refresh()
+    bal = game.ui.balance()
+    print("\n=== ИТОГ ===")
+    for name, ok in results.items():
+        print(f"  {'✓' if ok else '✗'} {name}")
+    print(f"  баланс морковок: {bal if bal is not None else 'не виден на этом экране'}")
+    print(f"########## конец {datetime.now():%H:%M:%S} ##########\n")
+
+    if logf:
+        sys.stdout = out
+        logf.close()
+    return 0 if all(results.values()) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

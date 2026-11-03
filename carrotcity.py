@@ -33,9 +33,30 @@ STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.jso
 # --- adb --------------------------------------------------------------------
 
 
-def adb(*args: str, binary: bool = False, timeout: int = 60):
+# Таймауты на один вызов adb. Без них зависший `uiautomator dump` (бывает
+# «could not get idle state» минутами) блокирует скрипт навсегда — ловили
+# 4 ноября, когда прогон «зациклился» на 15 минут.
+AT_DUMP = 25        # uiautomator dump: нормальный ответ 2–3 с
+AT_CAP = 20         # screencap
+AT_INPUT = 15       # input tap/swipe/keyevent
+AT_DEFAULT = 30
+
+
+def adb(*args: str, binary: bool = False, timeout: int | None = None):
+    if timeout is None:
+        if args[:2] == ("shell", "uiautomator"):
+            timeout = AT_DUMP
+        elif args[:1] == ("exec-out",):
+            timeout = AT_CAP
+        elif args[:2] == ("shell", "input"):
+            timeout = AT_INPUT
+        else:
+            timeout = AT_DEFAULT
     cmd = ["adb", *args]
-    res = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    try:
+        res = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return b"" if binary else ""            # вызывающий код увидит пустоту
     if binary:
         return res.stdout
     return res.stdout.decode("utf-8", "replace")
@@ -102,9 +123,14 @@ class Ui:
         self._xml = ""
         self._nodes: list[Node] = []
         self.stale = False
+        self._waket_at = 0.0
 
     # -- базовые действия --
     def tap(self, x: int, y: int, wait: float = 1.5) -> None:
+        # Тап в системную полосу (статус-бар) раскрывает «шторку», а в нижнюю
+        # зону жестов — уводит на рабочий стол. Всегда держимся внутри экрана.
+        x = max(20, min(int(x), self.w - 20))
+        y = max(TOP_SAFE, min(int(y), self.h - BOTTOM_SAFE))
         adb("shell", "input", "tap", str(x), str(y))
         time.sleep(wait)
 
@@ -122,13 +148,22 @@ class Ui:
         adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(ms))
         time.sleep(0.5)
 
+    # Жест прокрутки всегда внутри «безопасной» полосы: старт не выше
+    # SCROLL_TOP и не ниже SCROLL_BOTTOM. Свайп, начатый у верхней кромки
+    # экрана, Android превращает в раскрытие «шторки» уведомлений (ловили
+    # на живых прогонах), а у нижней — в системный жест «домой».
+    SCROLL_TOP = 0.35
+    SCROLL_BOTTOM = 0.75
+
     def scroll_down(self, n: int = 1) -> None:
         for _ in range(n):
-            self.swipe(self.w // 2, int(self.h * 0.78), self.w // 2, int(self.h * 0.30))
+            self.swipe(self.w // 2, int(self.h * self.SCROLL_BOTTOM),
+                       self.w // 2, int(self.h * self.SCROLL_TOP))
 
     def scroll_up(self, n: int = 1) -> None:
         for _ in range(n):
-            self.swipe(self.w // 2, int(self.h * 0.30), self.w // 2, int(self.h * 0.78))
+            self.swipe(self.w // 2, int(self.h * self.SCROLL_TOP),
+                       self.w // 2, int(self.h * self.SCROLL_BOTTOM))
 
     def back(self, wait: float = 2.0) -> None:
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
@@ -142,12 +177,15 @@ class Ui:
         `uiautomator dump` часто падает с `ERROR: could not get idle state`,
         а файл /sdcard/ui.xml остаётся от ПРОШЛОГО экрана. Поэтому дамп
         пересоздаём (rm + dump), проверяем результат и только потом парсим.
+
+        Один дамп стоит ~2.5 с, поэтому в горячих путях (лист задания, экран
+        приза) вызывайте `dump_once()` или вообще обходитесь OCR.
         """
         self.stale = True
         for i in range(retries):
             adb("shell", "rm", "-f", "/sdcard/ui.xml")
             out = adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-            if "could not get idle" in out or "ERROR" in out:
+            if not out or "could not get idle" in out or "ERROR" in out:
                 time.sleep(1.0 + 0.5 * i)
                 continue
             xml = adb("shell", "cat", "/sdcard/ui.xml")
@@ -159,6 +197,10 @@ class Ui:
             self.stale = False
             return xml
         return self._xml
+
+    def dump_once(self) -> bool:
+        """Один быстрый дамп без повторов. True — дерево свежее."""
+        return self.refresh(retries=1) is not None and not self.stale
 
     @property
     def xml(self) -> str:
@@ -374,13 +416,21 @@ class Ui:
         return int(nearest.text)
 
     # -- питание / блокировка --
-    def wake(self) -> list[str]:
+    def wake(self, min_interval: float = 20.0) -> list[str]:
         """Разбудить/разблокировать телефон, закрыть шторку, если она открыта.
 
         Важно: `dumpsys window` содержит имя NotificationShade и когда шторка
         закрыта, поэтому проверяем ТОЛЬКО окно в фокусе — иначе лишний BACK
         выбрасывает приложение на лаунчер.
+
+        Проверка стоит два вызова `dumpsys` (~0.4 с), а в циклах (спины)
+        вызывается каждую итерацию — поэтому не чаще, чем раз в
+        `min_interval` секунд.
         """
+        now = time.time()
+        if now - self._waket_at < min_interval:
+            return []
+        self._waket_at = now
         acted = []
         power = adb("shell", "dumpsys", "power")
         if "mWakefulness=Asleep" in power or "mWakefulness=Dozing" in power:
@@ -430,6 +480,9 @@ class Ui:
 
 OZON_YELLOW = (255, 197, 36)   # цвет больших кнопок в «Морковске»
 
+
+TOP_SAFE = 120        # выше — статус-бар (тап/свайп оттуда раскрывает «шторку»)
+BOTTOM_SAFE = 120     # ниже — зона системных жестов
 
 BONUS_RE = re.compile(r"ежедневн", re.I)          # «ЕЖЕДНЕВНЫЕ МОРКОВКИ»
 
@@ -587,6 +640,33 @@ class CarrotCity:
     # координатам. Значение проверено на 1080×2400 при профиле, прокрученном вверх.
     JACKPOT_FALLBACK = (0.50, 0.42)
 
+    # Координаты нижней навигации Ozon (проверены, AGENTS §3)
+    OZON_PROFILE_TAB = (0.914, 0.914)      # «Мой Ozon», 1080×2400 → (987, 2194)
+
+    def _taps_blind(self, img_helper: bool = False) -> bool:
+        """Шаг навигации без a11y: по OCR верхней полосы и координатам.
+
+        Возвращает True, если что-то нажали (значит, надо продолжать цикл).
+        """
+        import carrotcity_ocr as ocr
+
+        img = screenshot()
+        head = img.crop((0, 0, img.width, int(img.height * 0.28)))
+        blob = " ".join(flat_label(line.text) for line in ocr.ocr_best(head, psm=6))
+        if "искать на ozon" in blob or "пункт ozon" in blob:
+            x, y = int(self.ui.w * self.OZON_PROFILE_TAB[0]), int(self.ui.h * self.OZON_PROFILE_TAB[1])
+            self.log(f"• главная Ozon без a11y — жму «Мой Ozon» ({x},{y})")
+            self.ui.tap(x, y, wait=3)
+            return True
+        if "vilesov" in blob or "избранное" in blob or "покупки" in blob:
+            x, y = int(self.ui.w * self.JACKPOT_FALLBACK[0]), int(self.ui.h * self.JACKPOT_FALLBACK[1])
+            self.log(f"• профиль без a11y — жму карточку игры ({x},{y})")
+            self.ui.tap(x, y, wait=5)
+            return True
+        self.log("• a11y пуст, экран не опознан — жду кадр")
+        time.sleep(2)
+        return False
+
     def goto_morkovsk(self, attempts: int = 8) -> bool:
         """Довести приложение до главного экрана игры «Морковск».
 
@@ -674,6 +754,13 @@ class CarrotCity:
                 self.ui.tap(tx, ty, wait=5)
                 continue
 
+            if self.ui.stale or not self.ui.nodes:
+                # a11y пуст — это НЕ «непонятный экран»: лента Ozon и игра
+                # постоянно анимированы, и uiautomator отдаёт
+                # «could not get idle state». Идём проверенными координатами.
+                if self._taps_blind(img_helper=True):
+                    continue
+
             self.log("• непонятный экран — перезапуск приложения")
             self.ui.restart_app()
 
@@ -725,39 +812,56 @@ class CarrotCity:
         return self.ui.has("ЗАДАНИЯ")
 
     # -- ежедневный бонус (модалка) --
+    BONUS_CLOSE = (0.957, 0.077)          # крестик модалки (1080×2400 → 1033,184)
+
     def claim_bonus_modal(self) -> str:
         """Забрать бонус из модалки «ЕЖЕДНЕВНЫЕ МОРКОВКИ».
 
+        Модалка рисуется на canvas — в a11y её обычно нет, поэтому кнопку
+        ищем OCR-ом. После нажатия модалка показывает итог («Новые морковки
+        через 23:34», «В ЛУКОШКО») и её надо закрыть, иначе она перекрывает
+        главную и навигация считает экран непонятным.
+
         Возвращает: claimed | absent | dry | failed.
-        Кнопка ищется в a11y (иногда она там есть) и OCR-ом (канвас).
         """
         import carrotcity_ocr as ocr
 
         img = screenshot()
         btn = None
-        node = self.ui.find_label("забрать", min_h=40)
-        if node:
-            btn = {"x": node.center[0], "y": node.center[1], "src": "a11y"}
-        elif bonus_modal_on(img):
-            line = next((l for l in ocr.ocr_best(img, psm=6)
+        if not self.ui.stale:
+            node = self.ui.find_label("забрать", min_h=40)
+            if node:
+                btn = {"x": node.center[0], "y": node.center[1], "src": "a11y"}
+        if btn is None and bonus_modal_on(img):
+            crop = img.crop((0, int(img.height * 0.45), img.width, img.height))
+            line = next((l for l in ocr.ocr_best(crop, psm=6)
                          if flat_label(l.text).startswith("забрать")), None)
-            if line is None:
-                self.log("• модалка бонуса есть, но «ЗАБРАТЬ» не прочиталась")
-                return "failed"
-            btn = {"x": line.cx, "y": line.cy, "src": "ocr"}
-        else:
+            if line is not None:
+                btn = {"x": line.cx, "y": line.cy + int(img.height * 0.45), "src": "ocr"}
+            else:
+                self.log("• модалка бонуса без «ЗАБРАТЬ» — видимо, уже забран")
+                self.close_bonus_modal()
+                return "absent"
+        if btn is None:
             return "absent"
 
         self.log(f"• ежедневный бонус: жму «ЗАБРАТЬ» @ ({btn['x']},{btn['y']}, {btn['src']})")
         if self.dry_run:
             return "dry"
-        self.ui.tap(btn["x"], btn["y"], wait=3)
-        after = screenshot()
-        if bonus_modal_on(after) or self.ui.find_label("в лукошко", min_h=40):
-            self.log("• бонус забран (модалка показывает итог)")
-        else:
-            self.log("• после тапа модалки не видно — возможно, уже было забрано")
+        self.ui.tap(btn["x"], btn["y"], wait=2.5)
+        self.close_bonus_modal()
         return "claimed"
+
+    def close_bonus_modal(self) -> bool:
+        """Закрыть модалку бонуса (BACK, при необходимости — крестик)."""
+        if not bonus_modal_on(screenshot()):
+            return False
+        self.log("• закрываю модалку бонуса")
+        self.ui.back(wait=1.5)
+        if bonus_modal_on(screenshot()):
+            x, y = int(self.ui.w * self.BONUS_CLOSE[0]), int(self.ui.h * self.BONUS_CLOSE[1])
+            self.ui.tap(x, y, wait=1.5)
+        return True
 
     # -- задания --
     def claim_daily_bonus(self) -> bool:

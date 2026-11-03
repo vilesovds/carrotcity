@@ -93,6 +93,10 @@ class FakeUi:
     def refresh(self, retries: int = 1):
         return self.xml
 
+    def dump_once(self) -> bool:
+        self.stale = False
+        return True
+
     def has(self, *keys: str) -> bool:
         low = self.xml.lower()
         return all(k.lower() in low for k in keys)
@@ -133,6 +137,26 @@ class FakeGame:
 
 def patch_screenshot(ui: FakeUi):
     vt.screenshot = lambda: Image.new("RGB", (108, 240), (ui.cur()["img"],) * 3)
+
+
+def patch_ocr(ui: FakeUi):
+    """Фейковый OCR: карточки «читаем» из того же дерева, что и a11y.
+
+    В жизни после прокрутки дерево устаревает и скрипт идёт по OCR —
+    в тесте пикселей нет, поэтому подменяем ocr_cards/screen_is_tasks.
+    """
+    class Shim:
+        def __init__(self, nodes):
+            self.nodes = nodes
+
+    old = (vt.ocr_cards, vt.screen_is_tasks, vt.ocr_list)
+    vt.ocr_cards = lambda _img: [dict(c, src="ocr") for c in vt.parse_cards(Shim(ui.nodes))]
+    vt.screen_is_tasks = lambda _img: True
+    vt.ocr_list = lambda _img: (True, [dict(c, src="ocr") for c in vt.parse_cards(Shim(ui.nodes))])
+
+    def restore():
+        vt.ocr_cards, vt.screen_is_tasks, vt.ocr_list = old
+    return restore
 
 
 def test_classification():
@@ -235,21 +259,41 @@ def test_same_card_truncated():
     print("ok: обрезанный заголовок карточки сопоставляется с полным")
 
 
-def test_locate_scrolls_to_card():
+def test_next_visit_scrolls_to_card():
+    """Карточка «Посетите» со второго экрана списка находится прокруткой."""
     ui = ScrollingUi(two_screen_list())
     patch_screenshot(ui)
-    hit = vt.locate_card(FakeGame(ui), VISIT_CUT)
+    restore = patch_ocr(ui)
+    try:
+        hit = vt.next_visit_card(FakeGame(ui), [])
+    finally:
+        restore()
     assert hit is not None, "карточка не найдена прокруткой"
     assert vt.is_visit(hit["title"]), hit
     assert hit["y"] == 1240 + 60, hit
-    print("ok: карточка ищется прокруткой и читается в свежем кадре")
+    print("ok: первая visit-карточка ищется прокруткой и читается в свежем кадре")
 
 
-def test_locate_absent_returns_none():
+def test_next_visit_skips_tried():
+    ui = ScrollingUi(two_screen_list())
+    patch_screenshot(ui)
+    restore = patch_ocr(ui)
+    try:
+        assert vt.next_visit_card(FakeGame(ui), [VISIT_FULL]) is None, "обработанная карточка не пропущена"
+    finally:
+        restore()
+    print("ok: уже обработанные карточки пропускаются")
+
+
+def test_next_visit_absent_returns_none():
     ui = ScrollingUi(two_screen_list()[:1])       # visit-карточки нет вообще
     patch_screenshot(ui)
-    assert vt.locate_card(FakeGame(ui), VISIT_CUT) is None
-    print("ok: если карточки нет — None, без тапов")
+    restore = patch_ocr(ui)
+    try:
+        assert vt.next_visit_card(FakeGame(ui), []) is None
+    finally:
+        restore()
+    print("ok: если карточек «Посетите» нет — None, без тапов")
 
 
 def test_do_visit_after_scroll():
@@ -267,8 +311,13 @@ def test_do_visit_after_scroll():
         u.scroll_down = lambda n=1: None
 
     ui.after_tap = after_tap
-    card = {"title": VISIT_CUT, "key": vt.key_of(VISIT_CUT), "x": 540, "y": 1300,
-            "h": 120, "visit": True}
+    patch_screenshot(ui)
+    restore = patch_ocr(ui)
+    try:
+        card = vt.next_visit_card(FakeGame(ui), [])
+    finally:
+        restore()
+    assert card is not None and card["y"] == 1300, card
     res = vt.do_visit(FakeGame(ui), card, apply=True)
     assert res == "done", res
     assert (540, 1300) in ui.taps, ui.taps
@@ -318,6 +367,10 @@ class SilentUi(FakeUi):
     def refresh(self, retries: int = 1):
         return self.xml
 
+    def dump_once(self) -> bool:
+        self.stale = False
+        return True
+
 
 def test_ocr_screen_is_tasks():
     vt.ocr_available = lambda: True
@@ -361,8 +414,9 @@ if __name__ == "__main__":
     test_visit_flow_completes()
     test_dry_run_no_taps()
     test_same_card_truncated()
-    test_locate_scrolls_to_card()
-    test_locate_absent_returns_none()
+    test_next_visit_scrolls_to_card()
+    test_next_visit_skips_tried()
+    test_next_visit_absent_returns_none()
     test_do_visit_after_scroll()
     test_ocr_screen_is_tasks()
     test_ocr_cards()

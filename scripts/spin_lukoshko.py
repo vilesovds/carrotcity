@@ -108,7 +108,7 @@ def ocr_regions(img):
     yield img.crop((0, top, w, h)), top, "ocr-bottom"
 
 
-def read_button(img, require_cost: bool = False) -> dict | None:
+def read_button(img, require_cost: bool = False, fast: bool = False) -> dict | None:
     """Найти кнопку спинов по тексту. Возвращает {text, cost, x, y, src}.
 
     `require_cost=True` — считать кнопкой только строку с разобранной ценой.
@@ -116,6 +116,8 @@ def read_button(img, require_cost: bool = False) -> dict | None:
     обрывки «ПОЙМАТЬ …», и без этого флага вращение не определялось вовсе.
     """
     w, _ = img.size
+    if fast and not yellow_bands(img, min_h=50):
+        return None                      # кнопка спина всегда жёлтая
     for crop, offset, src in ocr_regions(img):
         for up, th in BAND_VARIANTS:
             for line in ocr.ocr_lines(crop, psm=7 if src == "ocr-band" else 6,
@@ -199,11 +201,15 @@ def read_button_a11y(ui) -> dict | None:
             "x": node.center[0], "y": node.center[1], "src": "a11y"}
 
 
-def read_state(game, img=None):
-    """Один проход: картинка + a11y → (img, кнопка) с уточнённой ценой."""
+def read_state(game, img=None, a11y: bool = False):
+    """Один проход: картинка (+ a11y по запросу) → (img, кнопка).
+
+    4 ноября: дамп в каждом проходе стоил 2.5 с и часто падал на игровых
+    экранах. Кнопку ищем только OCR-ом (текст читается), цену уточняет
+    merge_button/state.spin_price. Дамп включается флагом `a11y=True`.
+    """
     img = img or screenshot()
-    game.ui.refresh(retries=1)
-    a11y_btn = read_button_a11y(game.ui)
+    a11y_btn = read_button_a11y(game.ui) if (a11y and not game.ui.stale) else None
     return img, merge_button(read_button(img), a11y_btn)
 
 
@@ -218,9 +224,9 @@ def prize_title(game, img=None, refresh: bool = True) -> str:
     пробуем несколько раз: на живом прогоне 4 ноября без этого половина
     призов читалась как «68$ &% Призы» из шапки.
     """
-    for attempt in range(3 if refresh else 1):
+    for attempt in range(1):
         if refresh:
-            game.ui.refresh()
+            game.ui.refresh(retries=1)
         if not game.ui.stale:
             cands = []
             for n in game.ui.nodes:
@@ -238,10 +244,11 @@ def prize_title(game, img=None, refresh: bool = True) -> str:
             if cands:
                 cands.sort()
                 return cands[0][1]
-        if attempt < 2 and refresh:
-            time.sleep(1.5)
+
     img = img or screenshot()
-    for line in ocr.ocr_best(img, psm=6):
+    # верхняя половина: там название приза; полный экран в 2 раза дороже
+    crop = img.crop((0, 0, img.width, int(img.height * 0.62)))
+    for line in ocr.ocr_best(crop, psm=6):
         low = line.text.strip().lower()
         if len(low) < 6 or any(c in low for c in CHROME):
             continue
@@ -270,9 +277,9 @@ def wait_spin_done(timeout: float = 45.0):
     t0 = time.time()
     started = False
     while time.time() - t0 < timeout:
-        time.sleep(0.6)
+        time.sleep(0.5)
         img = screenshot()
-        btn = read_button(img, require_cost=True)
+        btn = read_button(img, require_cost=True, fast=True)
         # Итог спина бывает двух видов: экран приза с «ПОЙМАТЬ ЕЩЁ ЗА …» и
         # экран выплаты с «ВЕРНУТЬСЯ В ЛУКОШКО» (бывает после «N морковок»).
         done_screen = btn is not None or read_return(img) is not None
@@ -415,6 +422,9 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             return 2
         log("• ищу экран Лукошка…")
         if not ensure_lukoshko(game):
+            if attempts_over(screenshot()):
+                log("• «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — крутить сегодня больше нельзя")
+                return 0
             log("• не смог открыть «Лукошко с призами» — ничего не делаю")
             return 2
 

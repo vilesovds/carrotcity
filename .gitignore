@@ -3,3 +3,4 @@ shots/*.jpg
 *.pyc
 __pycache__/
 refs/tessdata/*.traineddata
+logs/

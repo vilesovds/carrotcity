@@ -53,12 +53,16 @@ DATEISH = re.compile(r"^(до|с|от)\s+\d|\d+\s+(ноябр|декабр|ян�
 # Заголовок карточки задания всегда начинается с глагола в повелительном
 # наклонении. По этому признаку OCR-фолбэк отличает заголовок от второй
 # строки того же заголовка, таймера и прочего текста списка.
-TITLE_VERBS = re.compile(
-    r"^(посетите|купите|добавьте|перейдите|обменяйте|заходите|выберите|подпишитесь|"
-    r"оформите|закажите|скачайте|привяжите|активируйте|проверьте|ознакомьтесь|"
-    r"найдите|оплатите|сохраните|используйте|поделитесь|расскажите|напишите)",
-    re.I,
+VERB_WORDS = (
+    "посетите", "купите", "добавьте", "перейдите", "обменяйте", "заходите",
+    "выберите", "подпишитесь", "оформите", "закажите", "скачайте", "привяжите",
+    "активируйте", "проверьте", "ознакомьтесь", "найдите", "оплатите",
+    "сохраните", "используйте", "поделитесь", "расскажите", "напишите",
 )
+TITLE_VERBS = re.compile(r"^(" + "|".join(VERB_WORDS) + r")", re.I)
+# Тот же набор, но без привязки к началу: OCR приклеивает к заголовку мусор
+# от иконки («@Ш> Посетите …», «Га Купите …»), и по `^` карточка не узнавалась.
+TITLE_VERBS_ANY = re.compile(r"(" + "|".join(VERB_WORDS) + r")", re.I)
 
 
 def flat(s: str) -> str:
@@ -67,8 +71,18 @@ def flat(s: str) -> str:
 
 
 def clean_title(text: str) -> str:
-    """Убрать мусор OCR в начале строки («№ Посетите …» → «Посетите …»)."""
-    return re.sub(r"^[^A-Za-zА-Яа-яЁё]+", "", text or "").strip()
+    """Убрать мусор OCR в начале строки.
+
+    Иконка карточки даёт перед заголовком мусорные буквы: «@Ш> Посетите …»,
+    «Га Посетите …», «ВА Купите …». Раньше срезались только НЕ-буквы, и
+    «Ш> Посетите …» не проходило проверку глагола — из-за этого задания
+    «Посетите раздел» не находились вовсе (5 ноября).
+    """
+    t = (text or "").strip()
+    m = TITLE_VERBS_ANY.search(t)
+    if m and m.start() <= 12:
+        t = t[m.start():]
+    return re.sub(r"^[^A-Za-zА-Яа-яЁё]+", "", t).strip()
 
 
 def key_of(title: str) -> str:
@@ -279,10 +293,14 @@ def game_tile(game, name: str):
     return game.ui.find_label(name)
 
 
-def open_tasks_list(game, tries: int = 3) -> bool:
-    """Открыть список заданий (быстро: дамп только если он нужен)."""
+def open_tasks_list(game, tries: int = 3, force: bool = False) -> bool:
+    """Открыть список заданий (быстро: дамп только если он нужен).
+
+    `force=True` — открыть заново, даже если список уже на экране (нужно,
+    чтобы вернуться в начало: страница задания каждый раз открывается сверху).
+    """
     for i in range(1, tries + 1):
-        if read_list(game, allow_dump=False)[0]:
+        if not force and read_list(game, allow_dump=False)[0]:
             return True                     # уже на списке (a11y или OCR)
         if game.ui.escape_fortunata():
             continue                        # были на «ФОРТУНАТЕ» — вернулись в игру
@@ -309,50 +327,60 @@ def open_tasks_list(game, tries: int = 3) -> bool:
     return False
 
 
-def to_top(game, rounds: int = 6) -> bool:
-    """Поднять список в начало прокруткой вверх.
+def to_top(game) -> bool:
+    """Вернуть список заданий в начало (переоткрыть страницу).
 
-    BACK для этого больше не используем: он уводил из списка на главную игры.
-    Признак «мы в начале» — верхняя карточка под шапкой (y ≥ 850). Табы
-    «Активные/Выполненные» для этого не годятся: они пиннятся и видны всегда
-    (5 ноября из-за этого список считался «в начале», хотя был прокручен).
-
-    Возвращает True, если пришлось прокручивать.
+    Оставлено для плана/отладки; в боевом прогоне список просматривается
+    в обе стороны (`scan_active`), потому что надёжно доехать до верха
+    прокруткой не получается.
     """
-    for i in range(rounds):
-        ok, cards = ocr_list(screenshot())
-        if not ok:
-            return open_tasks_list(game)
-        if not cards or cards[0]["y"] >= 850:
-            return i > 0
-        game.ui.scroll_up(1)
+    for _ in range(2):
+        game.ui.back(wait=1.5)
         game.ui.stale = True
-    return True
+        if not read_list(game, allow_dump=False)[0]:
+            break
+    return open_tasks_list(game, force=True)
 
 
 def scan_active(game, screens: int = 6) -> list[dict]:
-    """Собрать карточки, прокручивая «Активные» (с защитой от вечного скролла)."""
-    to_top(game)
+    """Собрать карточки списка, просматривая его ВНИЗ и ВВЕРХ.
+
+    Односторонний проход терял задания: страница после наших сканов стоит
+    в произвольном месте, а «доехать до верха» прокруткой не выходит
+    (5 ноября: 4 задания «Посетите» были вверху, скан шёл с середины).
+    """
     seen: dict[str, dict] = {}
     order: list[str] = []
-    last_state: list[tuple[str, int]] = []
-    for _ in range(screens):
-        # OCR (1.5 с) вместо дампа (2.5–5 с): список и так часто не дампится,
-        # а заголовки карточек и позиции OCR читает надёжно.
-        ok, cards, _src = read_list(game, allow_dump=False)
-        if not ok:
-            break
-        for c in cards:
-            if c["key"] not in seen:
+    dups: dict[str, int] = {}
+
+    for direction in ("down", "up"):
+        prev: list[tuple[str, int]] | None = None
+        for _ in range(screens):
+            ok, cards, _src = read_list(game, allow_dump=False)
+            if not ok:
+                break
+            for c in cards:
+                # одно и то же название бывает у РАЗНЫХ заданий (§4) —
+                # считаем повторы, чтобы в отчёте было их реальное число
+                if c["key"] in seen:
+                    dups[c["key"]] = dups.get(c["key"], 1) + 1
+                    continue
                 seen[c["key"]] = c
                 order.append(c["key"])
-        state = [(c["key"], c["y"]) for c in cards]
-        if state == last_state:
-            break                      # скролл не двигает список — стоп
-        last_state = state
-        game.ui.scroll_down(1)
-        game.ui.stale = True
-    return [seen[k] for k in order]
+            state = [(c["title"], c["y"]) for c in cards]
+            if state == prev:
+                break                       # страница не двигается — упёрлись
+            prev = state
+            if direction == "down":
+                game.ui.scroll_down(1)
+            else:
+                game.ui.scroll_up(1)
+            game.ui.stale = True
+
+    cards = [seen[k] for k in order]
+    for c in cards:
+        c["dups"] = dups.get(c["key"], 1)
+    return cards
 
 
 def same_card(a: str, b: str, prefix_min: int = 12) -> bool:
@@ -372,6 +400,23 @@ def same_card(a: str, b: str, prefix_min: int = 12) -> bool:
     return len(short) >= prefix_min and long.startswith(short)
 
 
+def _was_tried(card: dict, tried: list) -> bool:
+    """Эту карточку уже пробовали? Сравниваем название И позицию.
+
+    Названия дублируются («Посетите раздел с товарами для красоты» бывает
+    2–3 раза), это разные задания — поэтому одной проверки названия мало,
+    иначе второе задание считалось «уже сделанным» и пропускалось.
+    """
+    for t in tried:
+        if isinstance(t, str):                 # совместимость со старыми вызовами
+            if same_card(t, card["title"]):
+                return True
+            continue
+        if same_card(t.get("title", ""), card["title"]) and abs(t.get("y", 0) - card["y"]) < 160:
+            return True
+    return False
+
+
 def find_card(cards: list[dict], key: str) -> dict | None:
     for c in cards:
         if same_card(c["title"], key):
@@ -379,31 +424,34 @@ def find_card(cards: list[dict], key: str) -> dict | None:
     return None
 
 
-def next_visit_card(game, tried: list[str], screens: int = 8) -> dict | None:
+def next_visit_card(game, tried: list, screens: int = 5) -> dict | None:
     """Первая видимая карточка «Посетите …», которой ещё не занимались.
 
-    Читает текущий экран, при необходимости прокручивает список вниз. Тап
-    идёт по координатам ИЗ ЭТОГО ЖЕ кадра — это и есть второй фильтр.
-    Так не нужно искать конкретную карточку с самого верха (это стоило
-    по 30–60 с на задание).
+    Смотрим текущий экран, затем листаем ВНИЗ и (если не нашли) ВВЕРХ:
+    страница может стоять в любом месте, а доехать до верха прокруткой
+    не всегда получается. Координаты тапа — из этого же кадра.
     """
-    last: list[tuple[str, int]] | None = None
-    for i in range(screens):
-        ok, cards, _src = read_list(game, allow_dump=(i == 0))
-        if not ok:
-            if i < 2:                       # возможно, открыт лист задания
-                game.ui.back(wait=1.5)
-                continue
-            break
-        for c in cards:
-            if c["visit"] and not any(same_card(t, c["title"]) for t in tried):
-                return c
-        state = [(c["key"], c["y"]) for c in cards]
-        if state == last:
-            break                            # список не двигается — конец
-        last = state
-        game.ui.scroll_down(1)
-        game.ui.stale = True                 # позиции изменились
+    for direction in ("down", "up"):
+        prev: list[tuple[str, int]] | None = None
+        for i in range(screens):
+            ok, cards, _src = read_list(game, allow_dump=(i == 0 and direction == "down"))
+            if not ok:
+                if i < 2 and direction == "down":    # возможно, открыт лист задания
+                    game.ui.back(wait=1.5)
+                    continue
+                break
+            for c in cards:
+                if c["visit"] and not _was_tried(c, tried):
+                    return c
+            state = [(c["title"], c["y"]) for c in cards]
+            if state == prev:
+                break                                # страница не двигается
+            prev = state
+            if direction == "down":
+                game.ui.scroll_down(1)
+            else:
+                game.ui.scroll_up(1)
+            game.ui.stale = True
     return None
 
 
@@ -417,23 +465,29 @@ def back_to_list(game, tries: int = 3) -> bool:
     return on_screen_list(game)
 
 
-def sheet_action(game) -> dict | None:
-    """Кнопка «ПОСЕТИТЬ РАЗДЕЛ»: сначала a11y, если дамп не дался — OCR.
+def sheet_action(game, tries: int = 4) -> dict | None:
+    """Кнопка «ПОСЕТИТЬ РАЗДЕЛ» в листе задания.
 
-    Лист задания — нижний sheet с анимацией, `uiautomator dump` на нём часто
-    падает («could not get idle»). Тогда надпись читаем зрением: важно не
-    жать жёлтую кнопку, не убедившись, что она подписана «ПОСЕТИТЬ РАЗДЕЛ».
+    Лист открывается 2–3 с и не дампится («could not get idle»), поэтому
+    читаем полосу кнопки OCR-ом и ПОЛЛИМ: после тапа по карточке кнопка
+    появляется не сразу (5 ноября из-за одного замера в 1.2 с скрипт решал,
+    что это «не visit-задание», и уходил назад).
     """
-    if not game.ui.stale:
-        node = game.ui.find_button(SHEET_ACTION)
-        if node and node.h > 60:
-            return {"x": node.center[0], "y": node.center[1], "text": node.text.strip(), "src": "a11y"}
-    img = screenshot()
-    top = int(img.height * 0.60)          # кнопка листа в нижней половине
-    for crop, off in ((img.crop((0, top, img.width, img.height)), top), (img, 0)):
-        for line in ocr.ocr_best(crop, psm=6):
-            if key_of(line.text).startswith(SHEET_ACTION) and line.h > 40:
-                return {"x": line.cx, "y": line.cy + off, "text": line.text.strip(), "src": "ocr"}
+    for i in range(tries):
+        if not game.ui.stale:
+            node = game.ui.find_button(SHEET_ACTION)
+            if node and node.h > 60:
+                return {"x": node.center[0], "y": node.center[1],
+                        "text": node.text.strip(), "src": "a11y"}
+        img = screenshot()
+        top = int(img.height * 0.60)
+        for crop, off in ((img.crop((0, top, img.width, img.height)), top), (img, 0)):
+            for line in ocr.ocr_best(crop, psm=6):
+                if key_of(line.text).startswith(SHEET_ACTION) and line.h > 40:
+                    return {"x": line.cx, "y": line.cy + off,
+                            "text": line.text.strip(), "src": "ocr"}
+        if i + 1 < tries:
+            time.sleep(1.2)
     return None
 
 
@@ -470,7 +524,7 @@ def do_visit(game, card: dict, apply: bool) -> str:
     target = card
 
     before = sig(screenshot())
-    game.ui.tap(target["x"], target["y"], wait=1.2)
+    game.ui.tap(target["x"], target["y"], wait=1.8)
     game.ui.stale = True                 # дерево — от списка, а не от листа
 
     action = sheet_action(game)
@@ -528,15 +582,17 @@ def run(max_tasks: int, apply: bool) -> int:
             print("✗ карточки не прочитались ни из a11y, ни по OCR — не трогаю ничего")
             return 2
         visits = [c for c in cards if c["visit"]]
-        print(f"в «Активных» карточек: {len(cards)}, из них «Посетите раздел»: {len(visits)}")
+        n_visit = sum(c.get("dups", 1) for c in visits)
+        print(f"в «Активных» карточек: {len(cards)}, из них «Посетите раздел»: {n_visit}")
         for c in cards:
-            print(f"  {'✓' if c['visit'] else '·'} {c['title'][:52]}")
+            more = f" ×{c['dups']}" if c.get("dups", 1) > 1 else ""
+            print(f"  {'✓' if c['visit'] else '·'} {c['title'][:52]}{more}")
         if not visits:
             print("нечего выполнять: заданий «Посетите раздел» нет (остальные не трогаем)")
             return 0
 
     stats = {"done": 0, "skipped": 0, "failed": 0, "not-visit": 0}
-    tried: list[str] = []
+    tried: list[dict] = []
     last_done: str | None = None
     iterations = 0
     wrapped = False
@@ -557,7 +613,7 @@ def run(max_tasks: int, apply: bool) -> int:
         if card is None:
             print("видимых заданий «Посетите» больше нет")
             break
-        tried.append(card["title"])
+        tried.append({"title": card["title"], "y": card["y"]})
         print(f"\n→ «{card['title'][:50]}»")
         if last_done:
             check_gone(game, last_done)
@@ -568,7 +624,9 @@ def run(max_tasks: int, apply: bool) -> int:
         if res == "failed":
             print("останавливаюсь, чтобы не зациклиться")
             break
-        if not open_tasks_list(game):
+        if res == "done":
+            to_top(game)              # свежая страница с начала: карточки сверху
+        elif not open_tasks_list(game):
             print("список заданий потерян — стоп")
             break
 

@@ -444,6 +444,22 @@ def test_bonus_card_button_found():
     print("ok: кнопка «ЗАБРАТЬ» в карточке бонуса находится по OCR")
 
 
+def test_clean_title_strips_icon_garbage():
+    """Иконка карточки даёт мусорные БУКВЫ перед заголовком (баг 5 ноября).
+
+    «@Ш> Посетите …»: старый clean_title срезал только не-буквы, «Ш>»
+    оставалось, проверка глагола не проходила — задания не находились.
+    """
+    cases = (("@Ш> Посетите раздел с товарами 5 é", "посетите раздел с товарами"),
+             ("Га Посетите раздел с бытовой 5 é", "посетите раздел с бытовой"),
+             ("ВА Купите любые витамины 7500 й", "купите любые витамины"))
+    for raw, want in cases:
+        got = vt.flat(vt.clean_title(raw))
+        assert got.startswith(want), (raw, got)
+        assert vt.TITLE_VERBS.match(got), raw
+    print("ok: мусор от иконки («@Ш> », «Га ») срезается, заголовок распознаётся")
+
+
 if __name__ == "__main__":
     test_classification()
     test_non_visit_never_tapped()
@@ -460,4 +476,5 @@ if __name__ == "__main__":
     test_ocr_cards_do_not_take_second_line()
     test_list_cards_falls_back_to_ocr()
     test_bonus_card_button_found()
+    test_clean_title_strips_icon_garbage()
     print("все тесты прошли")

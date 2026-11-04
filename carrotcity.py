@@ -36,8 +36,8 @@ STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.jso
 # Таймауты на один вызов adb. Без них зависший `uiautomator dump` (бывает
 # «could not get idle state» минутами) блокирует скрипт навсегда — ловили
 # 4 ноября, когда прогон «зациклился» на 15 минут.
-AT_DUMP = 25        # uiautomator dump: нормальный ответ 2–3 с
-AT_CAP = 20         # screencap
+AT_DUMP = 15        # uiautomator dump: нормальный ответ 2–3 с
+AT_CAP = 12         # screencap
 AT_INPUT = 15       # input tap/swipe/keyevent
 AT_DEFAULT = 30
 
@@ -447,7 +447,48 @@ class Ui:
         if "NotificationShade" in self.focus_window():
             self.back(1.0)
             acted.append("shade")
+
+        pkg = self.close_foreign_dialog()
+        if pkg:
+            acted.append(f"dialog:{pkg}")
         return acted
+
+    DIALOG_PACKAGES = ("com.android.vending", "com.google.android.gms",
+                       "com.android.packageinstaller", "com.google.android.packageinstaller")
+    LAUNCHER_MARKS = ("launcher", "nexuslauncher", "mihome", "home")
+
+    def foreign_dialog(self) -> str:
+        """Пакет чужого окна поверх приложения (диалог/обновление), иначе "".
+
+        Ловили 5 ноября: Google Play показал «Доступно обновление», adb-тапы
+        уходили в него, а скрипт крутил «приложение не на переднем плане —
+        запускаю» и в итоге вис на дампах.
+        """
+        win = self.focus_window()
+        if not win or APP_PACKAGE in win:
+            return ""
+        low = win.lower()
+        if any(mark in low for mark in self.LAUNCHER_MARKS):
+            return ""                       # рабочий стол — это не диалог
+        m = re.search(r"u0 ([\w.]+)/", win)
+        return m.group(1) if m else ""
+
+    def close_foreign_dialog(self) -> str:
+        """Закрыть чужое окно поверх приложения. Возвращает имя пакета."""
+        pkg = self.foreign_dialog()
+        if not pkg:
+            return ""
+        node = self.find_label("закрыть диалоговое окно", min_h=30)
+        if node is None:
+            for n in self._nodes:
+                if flat_label(n.desc or n.text).startswith("закрыть диалоговое"):
+                    node = n
+                    break
+        if node is not None:
+            self.tap_node(node, wait=1.5)
+        else:
+            self.back(wait=1.5)
+        return pkg
 
     def focus_window(self) -> str:
         """Окно в фокусе, например `Window{abc u0 ru.ozon.app.android/...}`."""
@@ -506,7 +547,7 @@ def flat_label(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").replace("\u00a0", " ")).strip().lower()
 
 
-def screenshot(tries: int = 3):
+def screenshot(tries: int = 2):
     """Скриншот экрана как PIL.Image (RGB).
 
     `adb exec-out screencap` изредка отдаёт обрезанный/пустой поток —

@@ -178,5 +178,6 @@
       "cost": 7
     }
   ],
-  "spin_price": 7
+  "spin_price": 7,
+  "jackpot_tap_failed": true
 }

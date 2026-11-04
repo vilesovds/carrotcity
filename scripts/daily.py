@@ -131,9 +131,12 @@ def main() -> int:
                               until_done=True) == 0,
         )
 
-    # 5) итог: баланс виден только на главной игры
-    game.goto_morkovsk()
-    game.ui.refresh()
+    # 5) итог: баланс виден только на главной игры (не критично, если не вышло)
+    try:
+        game.goto_morkovsk(attempts=4)
+        game.ui.refresh(retries=2)
+    except Exception:                                    # noqa: BLE001
+        print("• баланс прочитать не удалось (игра не открылась)")
     bal = game.ui.balance()
     print("\n=== ИТОГ ===")
     for name, ok in results.items():

@@ -424,15 +424,22 @@ class Ui:
             return self.balance_ocr()
 
     def balance_ocr(self) -> int | None:
-        """Баланс из шапки по OCR (полоса 4…12 % высоты)."""
+        """Баланс морковок из шапки по OCR.
+
+        Пилюля баланса стоит по центру шапки (x 0.35…0.67, y 0.058…0.10);
+        psm 7 + upscale 3 читает её стабильно («66»), а OCR всей полосы
+        путается с иконкой («= 6f x»).
+        """
         import carrotcity_ocr as ocr
 
         img = screenshot()
-        strip = img.crop((0, int(img.height * 0.04), img.width, int(img.height * 0.12)))
-        for line in ocr.ocr_best(strip, psm=11):
-            text = line.text.strip().replace(" ", "")
-            if text.isdigit() and len(text) <= 6:
-                return int(text)
+        w, h = img.width, img.height
+        box = (int(w * 0.35), int(h * 0.058), int(w * 0.67), int(h * 0.10))
+        for up, th in ((3, None), (2, None), (3, 150)):
+            for line in ocr.ocr_lines(img.crop(box), psm=7, upscale=up, threshold=th):
+                text = line.text.strip().replace(" ", "")
+                if text.isdigit() and len(text) <= 6:
+                    return int(text)
         return None
         # допускаем «схлопнутые» узлы иконки: сравниваем по строке, а не по высоте
         row = [

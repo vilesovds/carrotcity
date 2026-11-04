@@ -101,9 +101,26 @@ def main() -> int:
 
     game = CarrotCity(dry_run=not apply, verbose=True)
     results: dict[str, bool] = {}
+    balances: list[int] = []
+
+    def remember_balance() -> None:
+        try:
+            game.ui.refresh(retries=1)
+            bal = game.ui.balance()
+            if bal is not None:
+                balances.append(bal)
+                print(f"• баланс: {bal} 🥕")
+        except Exception:                                # noqa: BLE001
+            pass
 
     # 1) навигация
-    results["навигация"] = stage("навигация", lambda: game.goto_morkovsk())
+    def navigate() -> bool:
+        ok = game.goto_morkovsk()
+        if ok:
+            remember_balance()
+        return ok
+
+    results["навигация"] = stage("навигация", navigate)
 
     # 2) бонус
     if args.only in (None, "bonus"):
@@ -141,7 +158,12 @@ def main() -> int:
     print("\n=== ИТОГ ===")
     for name, ok in results.items():
         print(f"  {'✓' if ok else '✗'} {name}")
-    print(f"  баланс морковок: {bal if bal is not None else 'не виден на этом экране'}")
+    if bal is None and balances:
+        bal = balances[-1]
+        note = " (последнее известное)"
+    else:
+        note = ""
+    print(f"  баланс морковок: {bal if bal is not None else 'не виден на этом экране'}{note}")
     print(f"########## конец {datetime.now():%H:%M:%S} ##########\n")
 
     if logf:

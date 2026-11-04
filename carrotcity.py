@@ -434,12 +434,34 @@ class Ui:
 
         img = screenshot()
         w, h = img.width, img.height
-        box = (int(w * 0.35), int(h * 0.058), int(w * 0.67), int(h * 0.10))
-        for up, th in ((3, None), (2, None), (3, 150)):
-            for line in ocr.ocr_lines(img.crop(box), psm=7, upscale=up, threshold=th):
-                text = line.text.strip().replace(" ", "")
-                if text.isdigit() and len(text) <= 6:
-                    return int(text)
+        y0, y1 = int(h * 0.055), int(h * 0.105)
+
+        # Пилюля = число + иконка-морковка. Иконка оранжевая, и OCR читает её
+        # лишней цифрой («26» → «266»). Поэтому ищем иконку по цвету и читаем
+        # только то, что слева от неё.
+        icon_x = None
+        try:
+            import numpy as np
+
+            strip = np.array(img.crop((0, y0, w, y1))).astype(int)
+            r, g, b = strip[:, :, 0], strip[:, :, 1], strip[:, :, 2]
+            orange = (r > 200) & (g > 80) & (g < 180) & (b < 90)
+            xs = np.where(orange)[1]
+            if len(xs) > 50:
+                icon_x = int(xs.min())
+        except Exception:                                # noqa: BLE001
+            icon_x = None
+
+        boxes = []
+        if icon_x:
+            boxes.append((max(0, icon_x - 240), y0, max(0, icon_x - 6), y1))
+        boxes.append((int(w * 0.35), y0, int(w * 0.67), y1))
+        for box in boxes:
+            for up in (3, 2):
+                for line in ocr.ocr_lines(img.crop(box), psm=7, upscale=up):
+                    m = re.search(r"(\d{1,5})\s*$", line.text.strip())
+                    if m:
+                        return int(m.group(1))
         return None
         # допускаем «схлопнутые» узлы иконки: сравниваем по строке, а не по высоте
         row = [

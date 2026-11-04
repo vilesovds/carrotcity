@@ -486,9 +486,17 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
         # само приложение («ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ»).
         game.ui.refresh()
         bal = game.ui.balance()
+        if bal is None:
+            bal = game.ui.balance_ocr()
+        if bal is None:
+            # на экране Лукошка баланса нет — идём на главную игры и читаем там
+            log("• --until-done: баланс не виден, смотрю на главной игры")
+            if game.goto_morkovsk(attempts=4):
+                game.ui.refresh(retries=1)
+                bal = game.ui.balance() or game.ui.balance_ocr()
         if bal is not None:
             budget = bal if budget is None else min(budget, bal)
-            log(f"• --until-done: бюджет {budget} 🥕 (баланс с экрана)")
+            log(f"• --until-done: бюджет {budget} 🥕 (баланс {bal})")
         else:
             log("• --until-done: баланс не виден, ограничиваю только лимитом попыток")
 

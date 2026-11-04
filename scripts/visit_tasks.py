@@ -310,21 +310,21 @@ def open_tasks_list(game, tries: int = 3) -> bool:
 
 
 def to_top(game, rounds: int = 6) -> bool:
-    """Подняться в начало «Активных» прокруткой.
+    """Поднять список в начало прокруткой вверх.
 
-    BACK для этого больше не используем: 4 ноября он с прокрученного списка
-    уводил на главную игры (а не «сбрасывал к началу»), после чего список
-    приходилось открывать заново — это стоило по 25–30 с на задание.
+    BACK для этого больше не используем: он уводил из списка на главную игры.
+    Признак «мы в начале» — верхняя карточка под шапкой (y ≥ 850). Табы
+    «Активные/Выполненные» для этого не годятся: они пиннятся и видны всегда
+    (5 ноября из-за этого список считался «в начале», хотя был прокручен).
+
+    Возвращает True, если пришлось прокручивать.
     """
     for i in range(rounds):
-        img = screenshot()
-        ok, cards = ocr_list(img)
+        ok, cards = ocr_list(screenshot())
         if not ok:
             return open_tasks_list(game)
-        blob = " ".join(flat(line.text) for line in
-                        ocr.ocr_best(img.crop((0, 0, img.width, int(img.height * 0.36))), psm=6))
-        if "активн" in blob and "выполненн" in blob:
-            return i > 0                # True — список был прокручен и мы его подняли
+        if not cards or cards[0]["y"] >= 850:
+            return i > 0
         game.ui.scroll_up(1)
         game.ui.stale = True
     return True

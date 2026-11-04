@@ -139,6 +139,15 @@ def read_button(img, require_cost: bool = False, fast: bool = False) -> dict | N
 
 
 PAYOUT_RE = re.compile(r"(получили|начислил|начислен|ваши морковки)", re.I)
+# Когда крутить больше нельзя, приложение меняет CTA на «ПОЛУЧИТЬ МОРКОВКИ»
+# (ведёт в список заданий). Это не ошибка, а «спинов сегодня нет».
+NO_SPINS_RE = re.compile(r"получить морковки", re.I)
+
+
+def spins_unavailable(img) -> bool:
+    """На экране Лукошка вместо «ПОЙМАТЬ …» предложение «ПОЛУЧИТЬ МОРКОВКИ»."""
+    crop = img.crop((0, int(img.height * 0.72), img.width, img.height))
+    return any(NO_SPINS_RE.search(line.text) for line in ocr.ocr_best(crop, psm=6))
 
 
 def payout_screen(img) -> bool:
@@ -395,6 +404,9 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
         if attempts_over(img):
             game.log("• «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — крутить сегодня больше нельзя")
             return False
+        if spins_unavailable(img):
+            game.log("• спинов больше нет: приложение предлагает «ПОЛУЧИТЬ МОРКОВКИ»")
+            return False
         if find_spin_button(game, img):
             return True
         # a11y здесь не нужен (и на игровых экранах дамп падает по 15 с):
@@ -460,8 +472,9 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             return 2
         log("• ищу экран Лукошка…")
         if not ensure_lukoshko(game):
-            if attempts_over(screenshot()):
-                log("• «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — крутить сегодня больше нельзя")
+            img_now = screenshot()
+            if attempts_over(img_now) or spins_unavailable(img_now):
+                log("• крутить сегодня больше нечего (попытки кончились или их нет)")
                 return 0
             log("• не смог открыть «Лукошко с призами» — ничего не делаю")
             return 2

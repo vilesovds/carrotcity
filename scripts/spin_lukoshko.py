@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import dataclasses
 import re
 import sys
 import time
@@ -135,6 +136,15 @@ def read_button(img, require_cost: bool = False, fast: bool = False) -> dict | N
                             "x": min(max(line.cx, 40), w - 40),
                             "y": offset + line.cy, "src": src}
     return None
+
+
+PAYOUT_RE = re.compile(r"(получили|начислил|начислен|ваши морковки)", re.I)
+
+
+def payout_screen(img) -> bool:
+    """Экран выплаты после приза-морковок («Вы получили дополнительные…»)."""
+    crop = img.crop((0, int(img.height * 0.30), img.width, int(img.height * 0.70)))
+    return any(PAYOUT_RE.search(line.text) for line in ocr.ocr_best(crop, psm=6))
 
 
 def attempts_over(img) -> bool:
@@ -248,16 +258,24 @@ def prize_title(game, img=None, refresh: bool = True) -> str:
     img = img or screenshot()
     # верхняя половина: там название приза; полный экран в 2 раза дороже
     crop = img.crop((0, 0, img.width, int(img.height * 0.62)))
+    parts: list[str] = []
     for line in ocr.ocr_best(crop, psm=6):
         low = line.text.strip().lower()
-        if len(low) < 6 or any(c in low for c in CHROME):
-            continue
         if line.cy < img.size[1] * 0.10 or STATUS_BAR.search(low):
             continue                 # строка состояния телефона, а не приз
         if PRIZE_HEADER.match(low) or not looks_like_text(low):
             continue                 # «Призы»/«ВАШИ БИЛЕТЫ» — заголовки экрана
-        if line.cy < img.size[1] * 0.6:
-            return line.text.strip()
+        if any(c in low for c in CHROME):
+            continue                 # интерфейс, а не название
+        if line.cy > img.size[1] * 0.6:
+            continue
+        if parts and line.cy - parts[-1][0] > 110:
+            break                            # уже другая смысловая строка
+        parts.append((line.cy, line.text.strip()))
+        if len(parts) == 3:
+            break
+    if parts:
+        return " ".join(text for _cy, text in parts)
     return "?"
 
 
@@ -276,13 +294,24 @@ def wait_spin_done(timeout: float = 45.0):
     """
     t0 = time.time()
     started = False
+    prev_sig = None
+    stable = 0
     while time.time() - t0 < timeout:
         time.sleep(0.5)
         img = screenshot()
         btn = read_button(img, require_cost=True, fast=True)
+        if btn is None and payout_screen(img):
+            return img, time.time() - t0
         # Итог спина бывает двух видов: экран приза с «ПОЙМАТЬ ЕЩЁ ЗА …» и
         # экран выплаты с «ВЕРНУТЬСЯ В ЛУКОШКО» (бывает после «N морковок»).
         done_screen = btn is not None or read_return(img) is not None
+        sig_now = frame_sig(img)
+        stable = stable + 1 if sig_now == prev_sig else 0
+        prev_sig = sig_now
+        if started and time.time() - t0 > 32:
+            # кнопки нет уже 30+ секунд — колесо остановилось, итог просто
+            # нестандартный (реклама/Джекпот); не ждём полный таймаут
+            return img, time.time() - t0
         if not done_screen:
             started = True
         elif started:
@@ -301,11 +330,17 @@ def find_tile(img, name: str = "лукошко"):
     """Плитка по OCR: подпись плитки целиком («Лукошко»), а не фраза с этим словом.
 
     Иначе под фильтр попадает кнопка «ВЕРНУТЬСЯ В ЛУКОШКО» (проверено на экране приза).
+    Сначала смотрим полосу плиток (0.60…0.82 высоты) — там они читаются
+    по отдельности и это в 3 раза дешевле полного экрана.
     """
     rx = re.compile(rf"^\W*{re.escape(name)}\W*$", re.I)
-    for line in ocr.ocr_best(img, psm=11):
-        if rx.match(line.text.strip()) and 40 < line.h < 200:
-            return line
+    y0, y1 = int(img.height * 0.60), int(img.height * 0.82)
+    for crop, off in ((img.crop((0, y0, img.width, y1)), y0), (img, 0)):
+        for line in ocr.ocr_best(crop, psm=11):
+            if rx.match(line.text.strip()) and 20 < line.h < 200:
+                if off:
+                    line = dataclasses.replace(line, y1=line.y1 + off, y2=line.y2 + off)
+                return line
     return None
 
 
@@ -325,10 +360,11 @@ def on_fortunata(img) -> bool:
 LUKOSHKO_RE = re.compile(r"лукошк", re.I)
 
 
-def lukoshko_screen(img, ui) -> bool:
+def lukoshko_screen(img, ui=None) -> bool:
     """Мы уже на экране Лукошка (кнопка может быть не видна из-за анимации)."""
-    if any(flat.startswith("лукошко с призами") for flat in (n.text.strip().lower() for n in ui.nodes)):
-        return True
+    if ui is not None and not ui.stale:
+        if any(flat.startswith("лукошко с призами") for flat in (n.text.strip().lower() for n in ui.nodes)):
+            return True
     head = img.crop((0, 0, img.width, int(img.height * 0.30)))
     return any(LUKOSHKO_RE.search(line.text) for line in ocr.ocr_best(head, psm=6))
 
@@ -361,22 +397,24 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
             return False
         if find_spin_button(game, img):
             return True
-        game.ui.refresh()
-        back = read_return(img, game.ui)
+        # a11y здесь не нужен (и на игровых экранах дамп падает по 15 с):
+        # всё решаем зрением — возврат/заголовок/кнопка читаются OCR-ом.
+        back = read_return(img)
         if back:
             # «ВЕРНУТЬСЯ В ЛУКОШКО» / «ЗАКРЫТЬ» — экран выплаты после спина
             misses = 0
             game.log(f"• промежуточный экран: жму «{back['text'][:28]}» ({back['src']})")
             game.ui.tap(back["x"], back["y"], wait=2.5)
             continue
-        if game.ui.in_game and not game.ui.on_game_home:
-            if lukoshko_screen(img, game.ui):
-                game.log("• мы уже в Лукошке, кнопка не читается — жду новый кадр")
-                time.sleep(2.5)
-                continue
+        if lukoshko_screen(img):
+            game.log("• мы уже в Лукошке, кнопка не читается — жду новый кадр")
+            time.sleep(2.5)
+            continue
+        if not game.is_game_home(img):
             # Подстраница игры (список заданий, «ФОРТУНАТА»): BACK у SPA снимает
             # историю маршрутов по одному, поэтому выходим на главную осознанно.
-            game.log("• мы на подстранице игры — выходим на главную")
+            # Проверка — по зрению: a11y на игровых экранах не дампится.
+            game.log("• мы не на главной игры — выходим на главную")
             if not game.goto_morkovsk():
                 return False
             continue

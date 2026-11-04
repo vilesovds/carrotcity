@@ -289,6 +289,23 @@ class Ui:
                 return n
         return None
 
+    GAME_TILES_STRIP = (0.62, 0.80)      # плитки «Лукошко/Задания/…» на 1080×2400
+
+    def game_home_vision(self, img=None) -> bool:
+        """Главная «Морковска» по OCR: в полосе плиток ≥3 названия разделов.
+
+        Нужно потому, что a11y на главной игры часто не дампится вообще
+        (тикает таймер) и текстовый признак не срабатывает.
+        """
+        import carrotcity_ocr as ocr
+
+        img = img or screenshot()
+        y0, y1 = (int(img.height * f) for f in self.GAME_TILES_STRIP)
+        # psm 11 читает подписи плиток по отдельности, psm 6 склеивает строку
+        blob = " ".join(flat_label(line.text)
+                        for line in ocr.ocr_best(img.crop((0, y0, img.width, y1)), psm=11))
+        return sum(1 for t in Ui.GAME_TILES if t in blob) >= 3
+
     def ocr_header_game(self) -> bool:
         """Шапка игры видна по OCR (когда a11y не отдаёт вообще ничего)."""
         import carrotcity_ocr as ocr
@@ -403,7 +420,20 @@ class Ui:
                      if n.text.strip().isdigit() and n.h >= 70 and n.y1 < 320 and n.x1 > 120]
             if len(cands) == 1:
                 return int(cands[0].text.strip())
-            return None
+            # a11y на главной игры часто не дампится — читаем баланс OCR-ом
+            return self.balance_ocr()
+
+    def balance_ocr(self) -> int | None:
+        """Баланс из шапки по OCR (полоса 4…12 % высоты)."""
+        import carrotcity_ocr as ocr
+
+        img = screenshot()
+        strip = img.crop((0, int(img.height * 0.04), img.width, int(img.height * 0.12)))
+        for line in ocr.ocr_best(strip, psm=11):
+            text = line.text.strip().replace(" ", "")
+            if text.isdigit() and len(text) <= 6:
+                return int(text)
+        return None
         # допускаем «схлопнутые» узлы иконки: сравниваем по строке, а не по высоте
         row = [
             n
@@ -704,109 +734,112 @@ class CarrotCity:
             self.log(f"• профиль без a11y — жму карточку игры ({x},{y})")
             self.ui.tap(x, y, wait=5)
             return True
+        if "морковск" in blob:
+            # мы в игре, но что-то перекрывает главную (модалка/оверлей)
+            self.log("• в игре, но главная перекрыта — закрываю оверлей BACK")
+            self.ui.back(wait=2)
+            return True
         self.log("• a11y пуст, экран не опознан — жду кадр")
         time.sleep(2)
         return False
 
+    def is_game_home(self, img=None) -> bool:
+        """Главная игры: плитки в a11y или (если дамп не дался) по зрению."""
+        return self.ui.on_game_home or self.ui.game_home_vision(img)
+
+    def screen_kind(self, img=None) -> str:
+        """Что на экране: game | profile | ozon_home | other — по OCR полос.
+
+        a11y на игровых экранах часто не дампится, поэтому «где мы» решаем
+        зрением: шапка (4…13 % высоты) и средняя часть (20…55 %).
+        """
+        import carrotcity_ocr as ocr
+
+        img = img or screenshot()
+        head = img.crop((0, int(img.height * 0.04), img.width, int(img.height * 0.13)))
+        body = img.crop((0, int(img.height * 0.20), img.width, int(img.height * 0.55)))
+        htext = " ".join(flat_label(line.text) for line in ocr.ocr_best(head, psm=11))
+        btext = " ".join(flat_label(line.text) for line in ocr.ocr_best(body, psm=11))
+        if any(mark in btext for mark in ("vilesov", "избранное", "покупки", "ждут отзыва")):
+            return "profile"
+        if "пункт ozon" in btext or "искать на ozon" in btext or "искать на ozon" in htext:
+            return "ozon_home"
+        return "other"                       # игра/подстраница/диалог
+
     def goto_morkovsk(self, attempts: int = 8) -> bool:
         """Довести приложение до главного экрана игры «Морковск».
 
-        Порядок действий:
-          1) уже на главной игры (видны плитки Лукошко/Задания/…) — готово;
-          2) игра открыта, но не на главной (например «ФОРТУНАТА») — тап по
-             «Морковск» в шапке, иначе BACK;
-          3) не в игре — поднять приложение, профиль «Мой Ozon» → «Джекпот».
+        Навигация решается ЗРЕНИЕМ, а не деревом a11y: на игровых экранах
+        `uiautomator dump` часто падает, а решения по устаревшему дереву
+        уводили скрипт на профиль и обратно (5 ноября это и зациклилось).
 
-        3 ноября выяснилось: игра помнит последнюю страницу, поэтому вход из
-        профиля может сразу открыть «ФОРТУНАТУ», а BACK с неё выкидывает в
-        профиль — получался бесконечный цикл. От него защищает сигнатура
-        экрана: дважды одно и то же действие не повторяем, вместо этого
-        перезапускаем приложение.
+        Порядок по типу экрана (`screen_kind`):
+          * главная игры (плитки) — готово;
+          * профиль Ozon — тап по карточке «Джекпот»;
+          * главная Ozon — тап по вкладке «Мой Ozon»;
+          * остальное (подстраница игры, модалка) — бонус, затем «Морковск»
+            в шапке (это ссылка домой), в крайнем случае BACK.
         """
         state = load_state()
         fx, fy = self.JACKPOT_FALLBACK
-        done: dict[str, int] = {}
+        tries: dict[str, int] = {}
         for _ in range(attempts):
             self.ui.wake()
-            self.ui.refresh()
+            img = screenshot()
 
-            if self.ui.on_game_home:
+            if self.is_game_home(img):
                 self.log("• в «Морковске»")
                 state.pop("jackpot_tap_failed", None)
                 save_state(state)
                 return True
 
-            sig = self.ui.screen_sig()
-            done[sig] = done.get(sig, 0) + 1
-            if done[sig] > 2:
-                self.log("• экран повторяется — перезапускаю приложение")
+            kind = self.screen_kind(img)
+            tries[kind] = tries.get(kind, 0) + 1
+            if tries[kind] > 3:
+                self.log(f"• экран «{kind}» не меняется — перезапускаю приложение")
                 self.ui.restart_app()
-                done.clear()
+                tries.clear()
                 continue
 
-            if self.ui.in_game:
-                title = self.ui.game_title_node
-                if self.ui.on_fortunata or title:
-                    if title and done[sig] == 1:
-                        self.log("• подстраница игры — тап по «Морковск» в шапке")
-                        self.ui.tap_node(title, wait=4)
-                        continue
-                    self.log("• подстраница игры — BACK")
-                    self.ui.back(wait=3)
-                    continue
-                self.log("• игра открыта, но не на главной — BACK")
-                self.ui.back(wait=3)
+            if kind == "profile":
+                node = None if self.ui.stale else self.ui.find("Джекпот")
+                if node:
+                    self.log("• тап по карточке «Джекпот» (a11y)")
+                    self.ui.tap_node(node, wait=4)
+                else:
+                    tx, ty = int(self.ui.w * fx), int(self.ui.h * fy)
+                    self.log(f"• тап по карточке игры на профиле ({tx},{ty})")
+                    self.ui.tap(tx, ty, wait=4)
+                self.ui.stale = True
                 continue
 
-            res = self.claim_bonus_modal()
-            if res != "absent":
-                self.log(f"• ежедневный бонус: {res}")
+            if kind == "ozon_home":
+                tx, ty = int(self.ui.w * self.OZON_PROFILE_TAB[0]), int(self.ui.h * self.OZON_PROFILE_TAB[1])
+                self.log(f"• главная Ozon — жму «Мой Ozon» ({tx},{ty})")
+                self.ui.tap(tx, ty, wait=3)
+                self.ui.stale = True
                 continue
 
-            if self.ui.ocr_header_game():
-                # a11y пуст (бывает на экранах колеса), но мы точно в игре —
-                # «Морковск» в шапке это ссылка домой
-                self.log("• a11y пуст, но шапка игры видна — тап по «Морковск»")
-                self.ui.tap(int(self.ui.w * 0.49), int(self.ui.h * 0.078), wait=4)
+            # «остальное»: подстраница игры или модалка
+            res = self.claim_bonus_modal(img)
+            if res in ("claimed", "dry"):
                 continue
-
             if self.ui.foreground() != APP_PACKAGE:
                 self.log("• приложение не на переднем плане — запускаю")
                 self.open_app()
+                self.ui.stale = True
                 continue
+            if tries[kind] <= 1:
+                tx, ty = int(self.ui.w * 0.49), int(self.ui.h * 0.078)
+                self.log(f"• «Морковск» в шапке — на главную ({tx},{ty})")
+                self.ui.tap(tx, ty, wait=3)
+            else:
+                self.log("• BACK (выходим из подстраницы/модалки)")
+                self.ui.back(wait=2)
+            self.ui.stale = True
 
-            jackpot = self.ui.find("Джекпот")
-            if jackpot:
-                self.log("• тап по карточке «Джекпот» (нашёл по тексту)")
-                self.ui.tap_node(jackpot, wait=5)
-                continue
-
-            tab = self.ui.find("Мой Ozon")
-            if tab:
-                self.log("• открываю вкладку «Мой Ozon»")
-                self.ui.tap_node(tab, wait=4)
-                self.ui.refresh()
-                jackpot = self.ui.find("Джекпот")
-                if jackpot:
-                    continue
-                # карточки профиля вне дерева → тап по координатам
-                tx, ty = int(self.ui.w * fx), int(self.ui.h * fy)
-                self.log(f"• тап по координатам карточки «Джекпот» ({tx},{ty})")
-                self.ui.tap(tx, ty, wait=5)
-                continue
-
-            if self.ui.stale or not self.ui.nodes:
-                # a11y пуст — это НЕ «непонятный экран»: лента Ozon и игра
-                # постоянно анимированы, и uiautomator отдаёт
-                # «could not get idle state». Идём проверенными координатами.
-                if self._taps_blind(img_helper=True):
-                    continue
-
-            self.log("• непонятный экран — перезапуск приложения")
-            self.ui.restart_app()
-
-        self.ui.refresh()
-        if self.ui.on_game_home:
+        self.ui.refresh(retries=1)
+        if self.is_game_home():
             state.pop("jackpot_tap_failed", None)
             save_state(state)
             return True
@@ -814,8 +847,7 @@ class CarrotCity:
         save_state(state)
         self.log(
             "! не смог сам открыть «Морковск».\n"
-            "  Откройте игру вручную: вкладка «Мой Ozon» → карточка «Джекпот 30 млн ₽»\n"
-            "  (или тап по зайцу), затем запустите команду снова — дальше скрипт справится."
+            "  Откройте игру вручную: вкладка «Мой Ozon» → карточка «Джекпот 30 млн ₽»."
         )
         return False
 
@@ -855,7 +887,7 @@ class CarrotCity:
     # -- ежедневный бонус (модалка) --
     BONUS_CLOSE = (0.957, 0.077)          # крестик модалки (1080×2400 → 1033,184)
 
-    def claim_bonus_modal(self) -> str:
+    def claim_bonus_modal(self, img=None) -> str:
         """Забрать бонус из модалки «ЕЖЕДНЕВНЫЕ МОРКОВКИ».
 
         Модалка рисуется на canvas — в a11y её обычно нет, поэтому кнопку
@@ -867,7 +899,7 @@ class CarrotCity:
         """
         import carrotcity_ocr as ocr
 
-        img = screenshot()
+        img = img or screenshot()
         btn = None
         if not self.ui.stale:
             node = self.ui.find_label("забрать", min_h=40)
@@ -890,8 +922,25 @@ class CarrotCity:
         if self.dry_run:
             return "dry"
         self.ui.tap(btn["x"], btn["y"], wait=2.5)
-        self.close_bonus_modal()
+        self.dismiss_bonus_result()
         return "claimed"
+
+    def dismiss_bonus_result(self) -> bool:
+        """Закрыть модалку после получения бонуса (она перекрывает главную).
+
+        Признак результата не только «ЕЖЕДНЕВНЫЕ МОРКОВКИ»: после нажатия там
+        бывает «Новые морковки через …» и «В ЛУКОШКО». Поэтому ориентир —
+        видна ли под модалкой главная игры (плитки).
+        """
+        if self.is_game_home():
+            return False
+        self.log("• закрываю модалку бонуса")
+        self.ui.back(wait=1.8)
+        if not self.is_game_home():
+            x, y = int(self.ui.w * self.BONUS_CLOSE[0]), int(self.ui.h * self.BONUS_CLOSE[1])
+            self.log(f"• модалка не ушла — жму крестик ({x},{y})")
+            self.ui.tap(x, y, wait=1.5)
+        return True
 
     def close_bonus_modal(self) -> bool:
         """Закрыть модалку бонуса (BACK, при необходимости — крестик)."""

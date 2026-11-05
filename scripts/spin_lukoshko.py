@@ -466,6 +466,20 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
         log("• «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — крутить больше нечего")
         return 0
 
+    # Бюджет читаем ЗАРАНЕЕ и на главной игры: на экране Лукошка пилюли
+    # баланса нет, а уход туда за балансом сбивал навигацию (6 ноября:
+    # Лукошко открывалось, скрипт уезжал на главную и кнопку не находил).
+    bal_home = None
+    if until_done and budget is None:
+        if find_spin_button(game):
+            game.ui.refresh(retries=1)
+            bal_home = game.ui.balance() or game.ui.balance_ocr()
+        elif goto and game.goto_morkovsk(attempts=4):
+            game.ui.refresh(retries=1)
+            bal_home = game.ui.balance() or game.ui.balance_ocr()
+            if bal_home is not None:
+                log(f"• --until-done: баланс на главной игры {bal_home} 🥕")
+
     if not find_spin_button(game):
         if not goto:
             log("• кнопки спинов не видно (нужен --goto или откройте Лукошко вручную)")
@@ -482,18 +496,14 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
     if until_done:
         # Постоянное правило пользователя (3 ноября): «крутить всегда, пока есть
         # морковки и попытки, не спрашивая подтверждения». Бюджет = баланс,
-        # прочитанный на текущем экране; если баланс не виден — ограничивает
-        # само приложение («ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ»).
+        # прочитанный ДО входа в Лукошко (с Лукошка баланс не читается, а
+        # поход за ним на главную ломал экран спинов — 6 ноября).
         game.ui.refresh()
         bal = game.ui.balance()
         if bal is None:
             bal = game.ui.balance_ocr()
         if bal is None:
-            # на экране Лукошка баланса нет — идём на главную игры и читаем там
-            log("• --until-done: баланс не виден, смотрю на главной игры")
-            if game.goto_morkovsk(attempts=4):
-                game.ui.refresh(retries=1)
-                bal = game.ui.balance() or game.ui.balance_ocr()
+            bal = bal_home
         if bal is not None:
             budget = bal if budget is None else min(budget, bal)
             log(f"• --until-done: бюджет {budget} 🥕 (баланс {bal})")

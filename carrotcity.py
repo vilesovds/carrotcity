@@ -584,26 +584,42 @@ OZON_YELLOW = (255, 197, 36)   # цвет больших кнопок в «Мо�
 TOP_SAFE = 120        # выше — статус-бар (тап/свайп оттуда раскрывает «шторку»)
 BOTTOM_SAFE = 120     # ниже — зона системных жестов
 
-BONUS_RE = re.compile(r"ежедневн", re.I)          # «ЕЖЕДНЕВНЫЕ МОРКОВКИ»
+BONUS_RE = re.compile(r"ежедневн|дневн|евные|невные", re.I)   # «ЕЖЕДНЕВНЫЕ»
+BONUS_SUB_RE = re.compile(r"заходите в морковск|бесплатные морковки", re.I)
 
 
 def bonus_modal_on(img) -> bool:
     """Открыта модалка «ЕЖЕДНЕВНЫЕ МОРКОВКИ» (canvas — в a11y её обычно нет).
 
-    Признак только по OCR: слово «ЕЖЕДНЕВН…» в верхней трети экрана.
-    Модалка появляется при входе в игру один раз в сутки и перекрывает главную,
-    поэтому без её обработки навигация уходила в «непонятный экран» и
-    перезапуск приложения (3 ноября).
+    OCR на этой модалке обрезает первую букву заголовка: вместо
+    «ЕЖЕДНЕВНЫЕ МОРКОВКИ» читается «невные-», «орковки» (6 ноября из-за этого
+    бонус не забрали, а модалка была закрыта). Поэтому признаков два: заголовок
+    в любой обрезанной форме ИЛИ подзаголовок «заходите в Морковск каждый день»,
+    который в этой модалке есть всегда.
     """
     import carrotcity_ocr as ocr
 
-    head = img.crop((0, int(img.height * 0.08), img.width, int(img.height * 0.32)))
-    return any(BONUS_RE.search(line.text) for line in ocr.ocr_best(head, psm=6))
+    head = img.crop((0, int(img.height * 0.06), img.width, int(img.height * 0.35)))
+    lines = ocr.ocr_best(head, psm=6)
+    text = " ".join(flat_label(line.text) for line in lines)
+    if BONUS_SUB_RE.search(text):
+        return True
+    return bool(BONUS_RE.search(text) and "рковк" in text)
 
 
 def flat_label(s: str) -> str:
     """Нормализация текста/описания узла для сравнений."""
     return re.sub(r"\s+", " ", (s or "").replace("\u00a0", " ")).strip().lower()
+
+
+# OCR регулярно читает кириллицу латиницей («Участвовать» → «YuacTBOBaTb»).
+OCRLAT = str.maketrans("yucaoeкxptmhb", "учсаовкxртмнв")
+
+
+def ocr_norm(s: str) -> str:
+    """Текст с латинскими «двойниками» кириллицы для поиска русских слов."""
+    low = flat_label(s).translate(OCRLAT)
+    return low
 
 
 def screenshot(tries: int = 2):
@@ -717,6 +733,19 @@ LUKOSHKO_TITLE = "ЛУКОШКО С ПРИЗАМИ"
 DAILY_TASK = "Заходите в Морковск каждый день"
 VISIT_TASK = "Посетите раздел"
 
+# --- признаки экранов Ozon по OCR (6 ноября) ---------------------------------
+# Раньше профиль опознавался по подстрокам «избранное»/«покупки», а они есть
+# и на главной Ozon (реклама «деньги на покупки…»). Из-за этого главная
+# считалась профилем и скрипт слепо тапал (540,1008) — а там плитка
+# «Билеты / Ozon и отели» → открывался Ozon Travel. Теперь порядок проверок
+# строгий, а карточка игры ищется ТОЛЬКО по прочитанному тексту.
+OZON_HOME_MARKS = ("искать на ozon", "пункт ozon")
+PROFILE_MARKS = ("в службе доставки", "ждут отзыва", "вы смотрели",
+                 "ozon карта", "финансы", "джекпот")
+FOREIGN_MARKS = ("ozon travel", "авиабилеты", "в корзину", "купить сейчас",
+                 "доставим", "билеты и отели", "оформить заказ")
+GAME_CARD_MARKS = ("джекпот",)          # заголовок карточки входа в игру
+
 
 class CarrotCity:
     def __init__(self, dry_run: bool = False, verbose: bool = True):
@@ -738,8 +767,6 @@ class CarrotCity:
     # Блоки профиля (Избранное / Покупки / В службе доставки / Джекпот / Финансы)
     # рисуются не в нативном дереве, поэтому по тексту их не найти — только по
     # координатам. Значение проверено на 1080×2400 при профиле, прокрученном вверх.
-    JACKPOT_FALLBACK = (0.50, 0.42)
-
     # Координаты нижней навигации Ozon (проверены, AGENTS §3)
     OZON_PROFILE_TAB = (0.914, 0.914)      # «Мой Ozon», 1080×2400 → (987, 2194)
 
@@ -758,10 +785,10 @@ class CarrotCity:
             self.log(f"• главная Ozon без a11y — жму «Мой Ozon» ({x},{y})")
             self.ui.tap(x, y, wait=3)
             return True
-        if "vilesov" in blob or "избранное" in blob or "покупки" in blob:
-            x, y = int(self.ui.w * self.JACKPOT_FALLBACK[0]), int(self.ui.h * self.JACKPOT_FALLBACK[1])
-            self.log(f"• профиль без a11y — жму карточку игры ({x},{y})")
-            self.ui.tap(x, y, wait=5)
+        pt = self.game_entry_point(img)
+        if pt:
+            self.log(f"• профиль без a11y — жму карточку игры ({pt[0]},{pt[1]})")
+            self.ui.tap(*pt, wait=5)
             return True
         if "морковск" in blob:
             # мы в игре, но что-то перекрывает главную (модалка/оверлей)
@@ -777,23 +804,63 @@ class CarrotCity:
         return self.ui.on_game_home or self.ui.game_home_vision(img)
 
     def screen_kind(self, img=None) -> str:
-        """Что на экране: game | profile | ozon_home | other — по OCR полос.
+        """Что на экране: game | ozon_home | profile | foreign | other — по OCR.
 
         a11y на игровых экранах часто не дампится, поэтому «где мы» решаем
-        зрением: шапка (4…13 % высоты) и средняя часть (20…55 %).
+        зрением: шапка (3…13 % высоты), тело (15…62 %).
+
+        Порядок важен (6 ноября): на главной Ozon в рекламном тексте есть
+        «деньги на покупки», из-за чего прежняя проверка считала её профилем.
+        Поэтому сначала «игра», затем «главная Ozon», и только потом «профиль».
         """
         import carrotcity_ocr as ocr
 
         img = img or screenshot()
-        head = img.crop((0, int(img.height * 0.04), img.width, int(img.height * 0.13)))
-        body = img.crop((0, int(img.height * 0.20), img.width, int(img.height * 0.55)))
+        if self.is_game_home(img):
+            return "game"
+        h = img.height
+        head = img.crop((0, int(h * 0.03), img.width, int(h * 0.13)))
+        body = img.crop((0, int(h * 0.15), img.width, int(h * 0.62)))
+        foot = img.crop((0, int(h * 0.60), img.width, int(h * 0.95)))
         htext = " ".join(flat_label(line.text) for line in ocr.ocr_best(head, psm=11))
         btext = " ".join(flat_label(line.text) for line in ocr.ocr_best(body, psm=11))
-        if any(mark in btext for mark in ("vilesov", "избранное", "покупки", "ждут отзыва")):
-            return "profile"
-        if "пункт ozon" in btext or "искать на ozon" in btext or "искать на ozon" in htext:
+        ftext = " ".join(flat_label(line.text) for line in ocr.ocr_best(foot, psm=11))
+        if "морковск" in htext:
+            return "game"                   # подстраница игры (шапка «Морковск»)
+        if any(mark in htext or mark in btext for mark in OZON_HOME_MARKS):
             return "ozon_home"
-        return "other"                       # игра/подстраница/диалог
+        if any(mark in btext for mark in PROFILE_MARKS):
+            return "profile"
+        if any(mark in btext or mark in ftext for mark in FOREIGN_MARKS):
+            return "foreign"                # товар/сервис Ozon — не наш экран
+        return "other"                       # модалка/подстраница/диалог
+
+    def game_entry_point(self, img=None) -> tuple[int, int] | None:
+        """Куда нажать на профиле, чтобы открыть «Морковск».
+
+        Ищем карточку по прочитанному заголовку «Джекпот …» и жмём кнопку
+        «Участвовать» внутри неё (а если не прочиталась — сам заголовок).
+        Слепых координат больше нет: (540,1008) на главной Ozon — это плитка
+        «Билеты / Ozon и отели», то есть Ozon Travel (6 ноября).
+        """
+        import carrotcity_ocr as ocr
+
+        img = img or screenshot()
+        h = img.height
+        lines = [l for l in ocr.ocr_best(img, psm=11) if l.y2 < h * 0.85]
+        heads = sorted((l for l in lines
+                        if any(m in flat_label(l.text) for m in GAME_CARD_MARKS)),
+                       key=lambda l: l.cy)
+        for head in heads:
+            if head.cy < h * 0.12:
+                continue                    # «Джекпот» в шапке — не карточка входа
+            inside = [l for l in lines
+                      if head.cy <= l.cy <= head.cy + int(h * 0.14)
+                      and "участв" in ocr_norm(l.text)]
+            if inside:
+                return inside[0].cx, inside[0].cy
+            return head.cx, head.cy + int(h * 0.01)
+        return None
 
     def goto_morkovsk(self, attempts: int = 8) -> bool:
         """Довести приложение до главного экрана игры «Морковск».
@@ -810,8 +877,8 @@ class CarrotCity:
             в шапке (это ссылка домой), в крайнем случае BACK.
         """
         state = load_state()
-        fx, fy = self.JACKPOT_FALLBACK
         tries: dict[str, int] = {}
+        restarts = 0
         for _ in range(attempts):
             self.ui.wake()
             img = screenshot()
@@ -825,27 +892,53 @@ class CarrotCity:
             kind = self.screen_kind(img)
             tries[kind] = tries.get(kind, 0) + 1
             if tries[kind] > 3:
+                if restarts >= 2:
+                    self.log("• экран не меняется — прекращаю попытки")
+                    break
+                restarts += 1
                 self.log(f"• экран «{kind}» не меняется — перезапускаю приложение")
                 self.ui.restart_app()
                 tries.clear()
                 continue
 
-            if kind == "profile":
-                node = None if self.ui.stale else self.ui.find("Джекпот")
+            if kind == "ozon_home":
+                # сначала пробуем нативный узел «Мой Ozon», координата — резерв
+                self.ui.refresh(retries=1)
+                node = self.ui.find("Мой Ozon") or self.ui.find("мой ozon")
                 if node:
-                    self.log("• тап по карточке «Джекпот» (a11y)")
-                    self.ui.tap_node(node, wait=4)
+                    self.log(f"• главная Ozon — жму «Мой Ozon» ({node.center})")
+                    self.ui.tap_node(node, wait=3)
                 else:
-                    tx, ty = int(self.ui.w * fx), int(self.ui.h * fy)
-                    self.log(f"• тап по карточке игры на профиле ({tx},{ty})")
-                    self.ui.tap(tx, ty, wait=4)
+                    tx, ty = (int(self.ui.w * self.OZON_PROFILE_TAB[0]),
+                              int(self.ui.h * self.OZON_PROFILE_TAB[1]))
+                    self.log(f"• главная Ozon — жму «Мой Ozon» ({tx},{ty})")
+                    self.ui.tap(tx, ty, wait=3)
                 self.ui.stale = True
                 continue
 
-            if kind == "ozon_home":
-                tx, ty = int(self.ui.w * self.OZON_PROFILE_TAB[0]), int(self.ui.h * self.OZON_PROFILE_TAB[1])
-                self.log(f"• главная Ozon — жму «Мой Ozon» ({tx},{ty})")
-                self.ui.tap(tx, ty, wait=3)
+            if kind == "foreign":
+                self.log("• открылся товар/сервис Ozon — закрываю BACK")
+                self.ui.back(wait=2)
+                self.ui.stale = True
+                continue
+
+            if kind == "profile":
+                pt = self.game_entry_point(img)
+                if pt:
+                    self.log(f"• тап по карточке игры «Джекпот» ({pt[0]},{pt[1]})")
+                    self.ui.tap(*pt, wait=4)
+                    self.ui.stale = True
+                    continue
+                # карточки не видно — она бывает выше или ниже по профилю
+                if tries[kind] == 1:
+                    self.log("• карточки игры не видно — прокручиваю профиль вверх")
+                    self.ui.scroll_up()
+                elif tries[kind] == 2:
+                    self.log("• прокручиваю профиль вниз")
+                    self.ui.scroll_down()
+                else:
+                    self.log("• карточки игры нет на профиле — BACK")
+                    self.ui.back(wait=2)
                 self.ui.stale = True
                 continue
 
@@ -858,7 +951,7 @@ class CarrotCity:
                 self.open_app()
                 self.ui.stale = True
                 continue
-            if tries[kind] <= 1:
+            if tries[kind] <= 1 and self.ui.ocr_header_game():
                 tx, ty = int(self.ui.w * 0.49), int(self.ui.h * 0.078)
                 self.log(f"• «Морковск» в шапке — на главную ({tx},{ty})")
                 self.ui.tap(tx, ty, wait=3)

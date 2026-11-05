@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Тесты навигации в игру без телефона (6 ноября 2026).
+
+Главный баг, который они стерегут: скрипт тапал слепую координату
+(540,1008) «карточка Джекпот». На главной Ozon в этой точке лежит плитка
+«Билеты / Ozon и отели» → открывался Ozon Travel, а не «Морковск».
+Причина: главная Ozon определялась как профиль по слову «покупки»
+(реклама «деньги на покупки»).
+
+Запуск: ./.venv/bin/python scripts/test_nav.py
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from PIL import Image                                    # noqa: E402
+
+import carrotcity_ocr                                     # noqa: E402
+from carrotcity import CarrotCity, bonus_modal_on, ocr_norm   # noqa: E402
+from carrotcity_ocr import OcrLine                            # noqa: E402
+
+W, H = 1080, 2400
+
+
+def fake_screen(lines):
+    """Подменяет OCR: возвращает заданные строки (cy — в пикселях экрана)."""
+    def _fake(img, psm=6, **kw):
+        top = 0
+        # понять, какая полоса запрошена, по размеру картинки нельзя —
+        # поэтому отдаём строки, чей cy попал в запрошенный кроп нельзя.
+        return [l for l in lines if _inside(img, l)]
+    carrotcity_ocr.ocr_best = _fake
+    return _fake
+
+
+def _inside(img, line):
+    """Грубо: строки отдаём все — фильтрация по полосам нам не важна."""
+    return True
+
+
+def line(text, cy, x=50, h=40):
+    return OcrLine(text=text, conf=90.0, x1=x, y1=cy - h // 2,
+                   x2=x + 300, y2=cy + h // 2)
+
+
+def screen():
+    return Image.new("RGB", (W, H), (255, 255, 255))
+
+
+def check(name, got, want):
+    ok = got == want
+    print(f"{'ok' if ok else 'FAIL'}: {name}"
+          + ("" if ok else f"  (получено {got!r}, нужно {want!r})"))
+    return ok
+
+
+def main() -> int:
+    res = []
+    cc = CarrotCity(verbose=False)
+    cc.ui._nodes = []            # a11y «пуст» — как на игровых экранах
+
+    # 1. Главная Ozon с рекламой «деньги на покупки» — НЕ профиль.
+    fake_screen([
+        line("Пункт Ozon", 120),
+        line("Искать на Ozon", 279),
+        line("деньги на покупки", 900),
+        line("Билеты", 1002, x=443),
+        line("Ozon и отели", 1048, x=440),
+    ])
+    res.append(check("главная Ozon → ozon_home (а не profile)",
+                     cc.screen_kind(screen()), "ozon_home"))
+    res.append(check("на главной Ozon нет точки входа в игру",
+                     cc.game_entry_point(screen()), None))
+
+    # 2. Профиль с карточкой «Джекпот» — вход ищется по тексту карточки.
+    fake_screen([
+        line("В службе доставки", 638),
+        line("Джекпот 15млнР", 931),
+        line("За билетами! Остаётся 3 дня", 1015),
+        line("YuacTBOBaTb", 1102),          # OCR читает латиницей
+    ])
+    res.append(check("профиль → profile", cc.screen_kind(screen()), "profile"))
+    res.append(check("точка входа — кнопка «Участвовать» в карточке",
+                     cc.game_entry_point(screen()), (200, 1102)))
+
+    # 3. «Джекпот» в шапке (не карточка) игнорируется.
+    fake_screen([
+        line("Морковск", 100),
+        line("Джекпот", 120),
+        line("Финансы", 1288),
+    ])
+    res.append(check("«Джекпот» в шапке — не точка входа",
+                     cc.game_entry_point(screen()), None))
+
+    # 4. Модалка бонуса с обрезанным OCR заголовком.
+    fake_screen([
+        line("невные-", 356, h=128),
+        line("орковки", 465, h=140),
+        line("заходите в морковск каждый день", 623),
+        line("и забирайте бесплатные морковки", 675),
+    ])
+    res.append(check("модалка «ЕЖЕДНЕВНЫЕ МОРКОВКИ» распознаётся",
+                     bonus_modal_on(screen()), True))
+
+    # 5. На профиле и главной Ozon модалки бонуса нет.
+    fake_screen([
+        line("Пункт Ozon", 120),
+        line("Искать на Ozon", 279),
+        line("деньги на покупки", 900),
+    ])
+    res.append(check("на главной Ozon модалки бонуса нет",
+                     bonus_modal_on(screen()), False))
+
+    # 6. Нормализация латинских двойников: «Участвовать» находится.
+    res.append(check("ocr_norm находит «участвовать» в «YuacTBOBaTb»",
+                     "участв" in ocr_norm("YuacTBOBaTb"), True))
+
+    # 7. Страница товара Ozon — чужой экран (BACK), не профиль.
+    fake_screen([
+        line("Съемник оболочки кабелей", 1260),
+        line("В корзину", 2005),
+        line("Доставим послезавтра", 2064),
+    ])
+    res.append(check("страница товара → foreign",
+                     cc.screen_kind(screen()), "foreign"))
+
+    print()
+    print("все тесты прошли" if all(res) else "ЕСТЬ ПАДЕНИЯ")
+    return 0 if all(res) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

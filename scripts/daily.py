@@ -154,7 +154,11 @@ def main() -> int:
         game.ui.refresh(retries=2)
     except Exception:                                    # noqa: BLE001
         print("• баланс прочитать не удалось (игра не открылась)")
-    bal = game.ui.balance()
+    bal = None
+    try:
+        bal = game.ui.balance()
+    except Exception:                                    # noqa: BLE001
+        print("• баланс не прочитался: скриншот/OCR не ответили")
     print("\n=== ИТОГ ===")
     for name, ok in results.items():
         print(f"  {'✓' if ok else '✗'} {name}")

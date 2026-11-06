@@ -23,8 +23,10 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 APP_PACKAGE = "ru.ozon.app.android"
 APP_ACTIVITY = f"{APP_PACKAGE}/.ui.start.AppHostActivity"
@@ -491,23 +493,27 @@ class Ui:
             return []
         self._waket_at = now
         acted = []
-        power = adb("shell", "dumpsys", "power")
+        # Таймауты короткие: `wake()` вызывается в каждом шаге навигации, а
+        # 7 ноября зависший/медленный `dumpsys` держал весь прогон без логов.
+        power = adb("shell", "dumpsys", "power", timeout=8)
         if "mWakefulness=Asleep" in power or "mWakefulness=Dozing" in power:
-            adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+            adb("shell", "input", "keyevent", "KEYCODE_WAKEUP", timeout=8)
             time.sleep(2)
             acted.append("wake")
 
-        win = adb("shell", "dumpsys", "window")
+        win = adb("shell", "dumpsys", "window", timeout=10)
         if "isKeyguardShowing=true" in win or "mDreamingLockscreen=true" in win:
             self.swipe(self.w // 2, int(self.h * 0.87), self.w // 2, int(self.h * 0.17))
             time.sleep(2)
             acted.append("unlock")
 
-        if "NotificationShade" in self.focus_window():
-            self.back(1.0)
+        focus = self.focus_window(win)
+        if "NotificationShade" in focus:
+            # сворачиваем шторку командой: BACK со шторки иногда уводит на лаунчер
+            adb("shell", "cmd", "statusbar", "collapse", timeout=8)
             acted.append("shade")
 
-        pkg = self.close_foreign_dialog()
+        pkg = self.close_foreign_dialog(focus)
         if pkg:
             acted.append(f"dialog:{pkg}")
         return acted
@@ -516,14 +522,14 @@ class Ui:
                        "com.android.packageinstaller", "com.google.android.packageinstaller")
     LAUNCHER_MARKS = ("launcher", "nexuslauncher", "mihome", "home")
 
-    def foreign_dialog(self) -> str:
+    def foreign_dialog(self, win: str | None = None) -> str:
         """Пакет чужого окна поверх приложения (диалог/обновление), иначе "".
 
         Ловили 5 ноября: Google Play показал «Доступно обновление», adb-тапы
         уходили в него, а скрипт крутил «приложение не на переднем плане —
         запускаю» и в итоге вис на дампах.
         """
-        win = self.focus_window()
+        win = win if win is not None else self.focus_window()
         if not win or APP_PACKAGE in win:
             return ""
         low = win.lower()
@@ -532,9 +538,9 @@ class Ui:
         m = re.search(r"u0 ([\w.]+)/", win)
         return m.group(1) if m else ""
 
-    def close_foreign_dialog(self) -> str:
+    def close_foreign_dialog(self, focus: str | None = None) -> str:
         """Закрыть чужое окно поверх приложения. Возвращает имя пакета."""
-        pkg = self.foreign_dialog()
+        pkg = self.foreign_dialog(focus)
         if not pkg:
             return ""
         node = self.find_label("закрыть диалоговое окно", min_h=30)
@@ -549,9 +555,9 @@ class Ui:
             self.back(wait=1.5)
         return pkg
 
-    def focus_window(self) -> str:
+    def focus_window(self, win: str | None = None) -> str:
         """Окно в фокусе, например `Window{abc u0 ru.ozon.app.android/...}`."""
-        out = adb("shell", "dumpsys", "window")
+        out = win if win is not None else adb("shell", "dumpsys", "window", timeout=10)
         m = re.search(r"mCurrentFocus=(Window\{[^}]*\})", out)
         return m.group(1) if m else ""
 
@@ -622,23 +628,44 @@ def ocr_norm(s: str) -> str:
     return low
 
 
-def screenshot(tries: int = 2):
+def screenshot(tries: int = 3):
     """Скриншот экрана как PIL.Image (RGB).
 
     `adb exec-out screencap` изредка отдаёт обрезанный/пустой поток —
     тогда PIL падает с UnidentifiedImageError. Повторяем, а не валим весь
     прогон: на живом прогоне 3 ноября это ломало выполнение заданий.
+
+    7 ноября так упал весь `daily.py` (все этапы сразу: «screencap не дал
+    картинку за 2 попытки»). Поэтому теперь есть второй канал:
+    `adb shell screencap -p /sdcard/...` + `adb pull` (иногда exec-out
+    обрезает поток, а файл на телефоне пишется целиком).
     """
     from PIL import Image
 
     last: Exception | None = None
+
+    def _try(raw: bytes):
+        img = Image.open(io.BytesIO(raw))
+        img.load()
+        return img.convert("RGB")
+
     for i in range(tries):
         raw = adb("exec-out", "screencap", "-p", binary=True)
         try:
-            return Image.open(io.BytesIO(raw)).convert("RGB")
+            return _try(raw)
         except Exception as exc:                     # noqa: BLE001
             last = exc
-            time.sleep(0.7 * (i + 1))
+
+        # запасной канал: файл на устройстве, затем pull
+        path = "/sdcard/pi-shot.png"
+        try:
+            adb("shell", "screencap", "-p", path)
+            local = Path(tempfile.gettempdir()) / "pi-shot.png"
+            adb("pull", path, str(local))
+            return _try(local.read_bytes())
+        except Exception as exc:                     # noqa: BLE001
+            last = exc
+        time.sleep(0.7 * (i + 1))
     raise RuntimeError(f"screencap не дал картинку за {tries} попытки: {last}")
 
 
@@ -862,7 +889,7 @@ class CarrotCity:
             return head.cx, head.cy + int(h * 0.01)
         return None
 
-    def goto_morkovsk(self, attempts: int = 8) -> bool:
+    def goto_morkovsk(self, attempts: int = 8, max_seconds: float = 120.0) -> bool:
         """Довести приложение до главного экрана игры «Морковск».
 
         Навигация решается ЗРЕНИЕМ, а не деревом a11y: на игровых экранах
@@ -875,11 +902,19 @@ class CarrotCity:
           * главная Ozon — тап по вкладке «Мой Ozon»;
           * остальное (подстраница игры, модалка) — бонус, затем «Морковск»
             в шапке (это ссылка домой), в крайнем случае BACK.
+
+        max_seconds — общий дедлайн: 7 ноября прогон молча висел на первом
+        шаге (медленные dumpsys + всплывшее уведомление) без единой строки в
+        логе. Лучше честно сдаться, чем блокировать расписание.
         """
         state = load_state()
         tries: dict[str, int] = {}
         restarts = 0
+        deadline = time.time() + max_seconds
         for _ in range(attempts):
+            if time.time() > deadline:
+                self.log(f"• навигация не уложилась в {max_seconds:.0f} с — прекращаю")
+                break
             self.ui.wake()
             img = screenshot()
 
@@ -951,11 +986,13 @@ class CarrotCity:
                 self.open_app()
                 self.ui.stale = True
                 continue
-            if tries[kind] <= 1 and self.ui.ocr_header_game():
-                tx, ty = int(self.ui.w * 0.49), int(self.ui.h * 0.078)
-                self.log(f"• «Морковск» в шапке — на главную ({tx},{ty})")
-                self.ui.tap(tx, ty, wait=3)
+            title = None if self.ui.stale else self.ui.game_title_node
+            if tries[kind] <= 1 and title is not None:
+                self.log(f"• «Морковск» в шапке — на главную ({title.center})")
+                self.ui.tap_node(title, wait=3)
             else:
+                # Слепой тап в шапку (529,187) убран: 7 ноября там всплыло
+                # уведомление Ozon, скрипт нажал на него и ушёл с экрана.
                 self.log("• BACK (выходим из подстраницы/модалки)")
                 self.ui.back(wait=2)
             self.ui.stale = True

@@ -428,9 +428,14 @@ class Ui:
     def balance_ocr(self) -> int | None:
         """Баланс морковок из шапки по OCR.
 
-        Пилюля баланса стоит по центру шапки (x 0.35…0.67, y 0.058…0.10);
-        psm 7 + upscale 3 читает её стабильно («66»), а OCR всей полосы
-        путается с иконкой («= 6f x»).
+        Пилюля = число + оранжевая иконка-морковка. Читаем широкий кроп,
+        включающий иконку: `psm 8` + `upscale 4` + `threshold 180` даёт чистые
+        цифры («43’» → 43), а узкий кроп слева от иконки путает «43» с «45».
+
+        7 ноября здесь была грубая ошибка: OCR читал «4.5» (пробел/шум
+        превращался в точку), а регулярка брала ТОЛЬКО последнюю цифру →
+        баланс «5» вместо 43–57 (из-за этого `--until-done` решил, что
+        морковок нет). Теперь берём ВСЕ цифры строки.
         """
         import carrotcity_ocr as ocr
 
@@ -438,9 +443,7 @@ class Ui:
         w, h = img.width, img.height
         y0, y1 = int(h * 0.055), int(h * 0.105)
 
-        # Пилюля = число + иконка-морковка. Иконка оранжевая, и OCR читает её
-        # лишней цифрой («26» → «266»). Поэтому ищем иконку по цвету и читаем
-        # только то, что слева от неё.
+        # Положение иконки: оранжевое пятно справа от числа.
         icon_x = None
         try:
             import numpy as np
@@ -456,14 +459,19 @@ class Ui:
 
         boxes = []
         if icon_x:
-            boxes.append((max(0, icon_x - 240), y0, max(0, icon_x - 6), y1))
-        boxes.append((int(w * 0.35), y0, int(w * 0.67), y1))
-        for box in boxes:
-            for up in (3, 2):
-                for line in ocr.ocr_lines(img.crop(box), psm=7, upscale=up):
-                    m = re.search(r"(\d{1,5})\s*$", line.text.strip())
-                    if m:
-                        return int(m.group(1))
+            # широкий кроп: число + иконка (иконка читается как мусор справа,
+            # цифры числа остаются первой группой)
+            boxes.append((max(0, icon_x - 200), y0, min(w, icon_x + 60), y1, 8, 4, 180))
+        boxes.append((int(w * 0.32), y0, int(w * 0.62), y1, 8, 3, None))
+        if icon_x:
+            boxes.append((max(0, icon_x - 240), y0, max(0, icon_x - 6), y1, 8, 3, None))
+
+        for x0, ty0, x1, ty1, psm, up, thr in boxes:
+            for line in ocr.ocr_lines(img.crop((x0, ty0, x1, ty1)),
+                                      psm=psm, upscale=up, threshold=thr):
+                digits = re.sub(r"\D", "", line.text)
+                if digits and len(digits) <= 5:
+                    return int(digits)
         return None
         # допускаем «схлопнутые» узлы иконки: сравниваем по строке, а не по высоте
         row = [

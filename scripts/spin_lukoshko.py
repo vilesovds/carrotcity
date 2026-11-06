@@ -478,6 +478,8 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             game.ui.refresh(retries=1)
             bal_home = game.ui.balance() or game.ui.balance_ocr()
             if bal_home is not None:
+                state["balance"] = bal_home
+                save_state(state)
                 log(f"• --until-done: баланс на главной игры {bal_home} 🥕")
 
     if not find_spin_button(game):
@@ -506,13 +508,26 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             bal = bal_home
         if bal is not None:
             budget = bal if budget is None else min(budget, bal)
-            log(f"• --until-done: бюджет {budget} 🥕 (баланс {bal})")
+            state["balance"] = bal
+            log(f"• --until-done: остаток {bal} 🥕 (оценка; лимит даёт приложение)")
         else:
             log("• --until-done: баланс не виден, ограничиваю только лимитом попыток")
 
     spins = spent = 0
     returns = 0
     misses = 0
+    # Правило пользователя (3 ноября): крутить, пока есть морковки и попытки.
+    # Бюджет, вычесленный из баланса, нельзя трактовать как «кончились
+    # морковки»: баланс не виден на экране приза/Лукошка, а призы-морковки
+    # его пополняют (7 ноября скрипт остановился на «бюджет 82 не позволяет»,
+    # хотя на счёте было ещё 57 🥕 и попытки). Поэтому:
+    #   * бюджет из баланса — только оценка для сообщения;
+    #   * жёсткий стоп — только явный --budget или реально не хватает морковок;
+    #   * остаток ведём локально: минус цена спина, плюс призы-морковки.
+    bal_est = bal_home if bal_home is not None else state.get("balance")
+    fixed_budget = budget                # задан пользователем через --budget?
+    if until_done and fixed_budget is None:
+        budget = None                    # не ограничиваем: лимит даёт приложение
     steps = max_spins * 3 + 3
     for step in range(1, steps + 1):
         if spins >= max_spins:
@@ -558,9 +573,17 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
         if free_only and cost > 0:
             log("• --free-only: платные спины не крутим — стоп")
             break
-        if budget is not None and spent + cost > budget:
-            log(f"• бюджет {budget} 🥕 не позволяет (потрачено {spent}) — стоп")
+        if fixed_budget is not None and spent + cost > fixed_budget:
+            log(f"• --budget {fixed_budget} 🥕 не позволяет (потрачено {spent}) — стоп")
             break
+        if cost > 0 and bal_est is not None and bal_est < cost:
+            # перед последним словом перечитываем баланс с реального экрана
+            real = game.ui.balance() or game.ui.balance_ocr()
+            if real is not None:
+                bal_est = real
+            if bal_est is not None and bal_est < cost:
+                log(f"• морковок не хватает (остаток ≈{bal_est} < цена {cost}) — стоп")
+                break
         if not apply:
             log("• [dry-run] не нажимаю; для реального спина нужен --yes")
             break
@@ -592,11 +615,27 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
         log(f"   выпало: «{prize[:60]}»  ({time.time() - t0:.1f} с)")
 
         if until_done:
-            game.ui.refresh()
-            bal = game.ui.balance()
-            if bal is not None:
-                budget = spent + bal      # призы-морковки снова можно тратить
-                log(f"• --until-done: баланс {bal} 🥕 → бюджет {budget}")
+            real = None
+            try:
+                game.ui.refresh(retries=1)
+                real = game.ui.balance() or game.ui.balance_ocr()
+            except Exception:                    # noqa: BLE001
+                real = None
+            if real is not None:
+                bal_est = real
+            else:
+                # на экране приза баланса нет — считаем локально
+                gained = 0
+                m = re.search(r"(\d{1,4})\s*морков", prize.lower())
+                if m:
+                    gained = int(m.group(1))
+                if bal_est is not None:
+                    bal_est = max(0, bal_est - cost) + gained
+                if gained:
+                    log(f"• --until-done: приз-морковки +{gained} → остаток ≈{bal_est} 🥕")
+            if bal_est is not None:
+                state["balance"] = bal_est
+                budget = spent + bal_est
 
         state.setdefault("prizes", []).append({"date": today(), "title": prize, "cost": cost})
         state["spins_total"] = int(state.get("spins_total", 0)) + 1

@@ -310,11 +310,24 @@ class Ui:
 
     def ocr_header_game(self) -> bool:
         """Шапка игры видна по OCR (когда a11y не отдаёт вообще ничего)."""
+        return self.header_home_point() is not None
+
+    def header_home_point(self, img=None) -> tuple[int, int] | None:
+        """Где нажать, чтобы вернуться на главную игры: ссылка «Морковск».
+
+        Нужно для тупиковых экранов вроде «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ»,
+        где BACK не работает (SPA-маршрут), а a11y пуст (8 ноября прогон не
+        смог выйти с него и вернул False из `goto_morkovsk`).
+        Тап делается по bbox прочитанного текста, а не по константе.
+        """
         import carrotcity_ocr as ocr
 
-        img = screenshot()
-        head = img.crop((0, int(img.height * 0.05), img.width, int(img.height * 0.11)))
-        return any("морковск" in flat_label(line.text) for line in ocr.ocr_best(head, psm=6))
+        img = img or screenshot()
+        head = img.crop((0, int(img.height * 0.04), img.width, int(img.height * 0.15)))
+        for line in ocr.ocr_best(head, psm=11):
+            if "морковск" in flat_label(line.text):
+                return line.cx, line.cy + int(img.height * 0.04)
+        return None
 
     def screen_sig(self) -> str:
         """Сигнатура экрана по дереву a11y (для защиты от зацикливания)."""
@@ -995,12 +1008,16 @@ class CarrotCity:
                 self.ui.stale = True
                 continue
             title = None if self.ui.stale else self.ui.game_title_node
+            home = self.ui.header_home_point(img) if title is None else None
             if tries[kind] <= 1 and title is not None:
                 self.log(f"• «Морковск» в шапке — на главную ({title.center})")
                 self.ui.tap_node(title, wait=3)
+            elif tries[kind] <= 2 and home is not None:
+                # тап по ПРОЧИТАННОЙ ссылке «Морковск», а не по константе:
+                # 7 ноября слепой тап (529,187) попал во всплывшее уведомление
+                self.log(f"• «Морковск» в шапке (OCR) — на главную {home}")
+                self.ui.tap(*home, wait=3)
             else:
-                # Слепой тап в шапку (529,187) убран: 7 ноября там всплыло
-                # уведомление Ozon, скрипт нажал на него и ушёл с экрана.
                 self.log("• BACK (выходим из подстраницы/модалки)")
                 self.ui.back(wait=2)
             self.ui.stale = True

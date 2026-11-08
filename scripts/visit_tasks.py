@@ -35,7 +35,10 @@ import carrotcity_ocr as ocr  # noqa: E402
 from carrotcity import CarrotCity, Node, screenshot  # noqa: E402
 
 VISIT_PREFIX = "посетите"
-SHEET_ACTION = "посетить раздел"
+# Кнопка листа бывает двух видов (9 ноября): «ПОСЕТИТЬ РАЗДЕЛ» и
+# «ПОСЕТИТЬ СТРАНИЦУ» (задание «Посетите страницу с товаром от Захара»).
+SHEET_ACTION = "посетить "        # «ПОСЕТИТЬ РАЗДЕЛ» / «ПОСЕТИТЬ СТРАНИЦУ»
+SHEET_ACTION_OCR = "посетит"      # OCR может съесть пробел/окончание
 TASK_TABS = ("активные", "выполненные", "архив")
 LIST_TOP = 800          # ниже этой строки начинается прокручиваемый список (шапка выше)
 SCREENS = 12            # сколько экранов списка просматривать при поиске карточки
@@ -475,7 +478,7 @@ def sheet_action(game, tries: int = 4) -> dict | None:
     """
     for i in range(tries):
         if not game.ui.stale:
-            node = game.ui.find_button(SHEET_ACTION)
+            node = game.ui.find_button(SHEET_ACTION, startswith=True)
             if node and node.h > 60:
                 return {"x": node.center[0], "y": node.center[1],
                         "text": node.text.strip(), "src": "a11y"}
@@ -483,7 +486,7 @@ def sheet_action(game, tries: int = 4) -> dict | None:
         top = int(img.height * 0.60)
         for crop, off in ((img.crop((0, top, img.width, img.height)), top), (img, 0)):
             for line in ocr.ocr_best(crop, psm=6):
-                if key_of(line.text).startswith(SHEET_ACTION) and line.h > 40:
+                if key_of(line.text).startswith(SHEET_ACTION_OCR) and line.h > 40:
                     return {"x": line.cx, "y": line.cy + off,
                             "text": line.text.strip(), "src": "ocr"}
         if i + 1 < tries:

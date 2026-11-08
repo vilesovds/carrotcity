@@ -53,10 +53,10 @@ def list_screen(with_visit: bool = True) -> dict:
     return {"xml": LIST_XML, "nodes": nodes, "img": 10}
 
 
-def sheet_screen(with_action: bool) -> dict:
+def sheet_screen(with_action: bool, action_text: str = "ПОСЕТИТЬ РАЗДЕЛ") -> dict:
     nodes = [node("Условия выполнения задания", 700, 60)]
     if with_action:
-        nodes.append(node("ПОСЕТИТЬ РАЗДЕЛ", 2100, 93))
+        nodes.append(node(action_text, 2100, 93))
     return {"xml": SHEET_XML, "nodes": nodes, "img": 20}
 
 
@@ -208,6 +208,28 @@ def test_visit_flow_completes():
     assert res == "done", res
     assert any(y == 2146 for _, y in ui.taps), f"кнопка «ПОСЕТИТЬ РАЗДЕЛ» не нажата: {ui.taps}"
     print("ok: полный путь задания (карточка → раздел → задание ушло из «Активных»)")
+
+
+def test_page_visit_flow_completes():
+    """«Посетите страницу с товаром»: в листе кнопка «ПОСЕТИТЬ СТРАНИЦУ».
+
+    Такой лист приходит для задания от Захара (9 ноября): кнопка называется
+    иначе, и старый фильтр по «ПОСЕТИТЬ РАЗДЕЛ» считал его не-visit.
+    """
+    screens = [list_screen(),
+               sheet_screen(with_action=True, action_text="ПОСЕТИТЬ СТРАНИЦУ"),
+               section_screen(), list_screen(with_visit=False)]
+
+    def after_tap(u, x, y):
+        u.i = {0: 1, 1: 2}.get(u.i, u.i + 1)
+
+    ui = FakeUi(screens, after_tap=after_tap)
+    patch_screenshot(ui)
+    visit = [c for c in vt.parse_cards(ui) if c["visit"]][0]
+    res = vt.do_visit(FakeGame(ui), visit, apply=True)
+    assert res == "done", res
+    assert any(y == 2146 for _, y in ui.taps), f"кнопка «ПОСЕТИТЬ СТРАНИЦУ» не нажата: {ui.taps}"
+    print("ok: задание «Посетите страницу с товаром» выполняется (кнопка «ПОСЕТИТЬ СТРАНИЦУ»)")
 
 
 def test_dry_run_no_taps():
@@ -465,6 +487,7 @@ if __name__ == "__main__":
     test_non_visit_never_tapped()
     test_sheet_without_action_is_skipped()
     test_visit_flow_completes()
+    test_page_visit_flow_completes()
     test_dry_run_no_taps()
     test_same_card_truncated()
     test_next_visit_scrolls_to_card()

@@ -232,6 +232,38 @@ def test_page_visit_flow_completes():
     print("ok: задание «Посетите страницу с товаром» выполняется (кнопка «ПОСЕТИТЬ СТРАНИЦУ»)")
 
 
+def test_sheet_action_ignores_heading():
+    """Кнопка листа — внизу, а не заголовок «Посетите страницу с товаром…».
+
+    9 ноября sheet_action читал весь экран и возвращал заголовок (y≈1014):
+    тап уходил в текст, задание не выполнялось.
+    """
+    import carrotcity_ocr
+    from carrotcity_ocr import OcrLine
+
+    ui = FakeUi([sheet_screen(with_action=False)])
+    ui.cur()["nodes"] = []                 # a11y пуст → идём OCR-ом
+    patch_screenshot(ui)
+
+    def fake_ocr(img, psm=6, **kw):
+        return [
+            # заголовок листа — длинный, должен отсечься
+            OcrLine("ПОСЕТИТЬ СТРАНИЦУ С ТОВАРОМ ОТ ЗАХАРА", 90.0, 40, 5, 340, 45),
+            # настоящая кнопка внизу
+            OcrLine("ПОСЕТИТЬ СТРАНИЦУ", 90.0, 60, 30, 300, 75),
+        ]
+
+    orig = carrotcity_ocr.ocr_best
+    carrotcity_ocr.ocr_best = fake_ocr
+    try:
+        action = vt.sheet_action(FakeGame(ui), tries=1)
+    finally:
+        carrotcity_ocr.ocr_best = orig
+    assert action is not None, "кнопка не найдена"
+    assert action["text"] == "ПОСЕТИТЬ СТРАНИЦУ", action
+    print("ok: sheet_action берёт кнопку «ПОСЕТИТЬ СТРАНИЦУ», а не заголовок")
+
+
 def test_dry_run_no_taps():
     ui = FakeUi([list_screen()])
     patch_screenshot(ui)
@@ -488,6 +520,7 @@ if __name__ == "__main__":
     test_sheet_without_action_is_skipped()
     test_visit_flow_completes()
     test_page_visit_flow_completes()
+    test_sheet_action_ignores_heading()
     test_dry_run_no_taps()
     test_same_card_truncated()
     test_next_visit_scrolls_to_card()

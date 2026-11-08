@@ -150,22 +150,43 @@ class Ui:
         adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(ms))
         time.sleep(0.5)
 
+    def shade_open(self) -> bool:
+        """Открыта «шторка» (панель уведомлений) — она перекрывает приложение."""
+        return "NotificationShade" in self.focus_window()
+
+    def close_shade(self) -> bool:
+        """Свернуть шторку. Возвращает True, если она была открыта.
+
+        Шторку ловили 7–9 ноября: свайп/тап у верхней кромки (в т.ч. от
+        системы поверх нашего жеста) раскрывал панель, а скрипт продолжал
+        работать «в пустоту». BACK со шторки иногда уводит на лаунчер,
+        поэтому сворачиваем командой.
+        """
+        if not self.shade_open():
+            return False
+        adb("shell", "cmd", "statusbar", "collapse", timeout=8)
+        time.sleep(1.0)
+        return True
+
     # Жест прокрутки всегда внутри «безопасной» полосы: старт не выше
     # SCROLL_TOP и не ниже SCROLL_BOTTOM. Свайп, начатый у верхней кромки
     # экрана, Android превращает в раскрытие «шторки» уведомлений (ловили
     # на живых прогонах), а у нижней — в системный жест «домой».
-    SCROLL_TOP = 0.35
-    SCROLL_BOTTOM = 0.75
+    SCROLL_TOP = 0.38
+    SCROLL_BOTTOM = 0.72
 
     def scroll_down(self, n: int = 1) -> None:
         for _ in range(n):
+            # палец вверх — шторка от такого жеста не открывается
             self.swipe(self.w // 2, int(self.h * self.SCROLL_BOTTOM),
-                       self.w // 2, int(self.h * self.SCROLL_TOP))
+                       self.w // 2, int(self.h * self.SCROLL_TOP), ms=500)
 
     def scroll_up(self, n: int = 1) -> None:
         for _ in range(n):
             self.swipe(self.w // 2, int(self.h * self.SCROLL_TOP),
-                       self.w // 2, int(self.h * self.SCROLL_BOTTOM))
+                       self.w // 2, int(self.h * self.SCROLL_BOTTOM), ms=500)
+            # свайп вниз у кромки/в конце списка раскрывает шторку
+            self.close_shade()
 
     def back(self, wait: float = 2.0) -> None:
         adb("shell", "input", "keyevent", "KEYCODE_BACK")

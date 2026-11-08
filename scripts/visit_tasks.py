@@ -483,11 +483,19 @@ def sheet_action(game, tries: int = 4) -> dict | None:
                 return {"x": node.center[0], "y": node.center[1],
                         "text": node.text.strip(), "src": "a11y"}
         img = screenshot()
-        top = int(img.height * 0.60)
-        for crop, off in ((img.crop((0, top, img.width, img.height)), top), (img, 0)):
-            for line in ocr.ocr_best(crop, psm=6):
-                if key_of(line.text).startswith(SHEET_ACTION_OCR) and line.h > 40:
-                    return {"x": line.cx, "y": line.cy + off,
+        h = img.height
+        # Кнопка листа всегда в самом низу (0.72…1.0 H). Раньше фолбэк читал
+        # ВЕСЬ экран и находил заголовок «Посетите страницу с товаром…»
+        # (y≈1014) — тап уходил в текст, задание не выполнялось (9 ноября).
+        # Полоса 0.60…1.0 для OCR тоже плохая: условия задания её «забивают»,
+        # а с 0.78 кнопка читается стабильно (psm 6) — проверил на живом листе.
+        for y_from, psm in ((0.78, 6), (0.72, 11)):
+            top = int(h * y_from)
+            for line in ocr.ocr_best(img.crop((0, top, img.width, h)), psm=psm):
+                key = key_of(line.text)
+                if (key.startswith(SHEET_ACTION_OCR) and line.h > 30
+                        and len(key) <= 30):
+                    return {"x": line.cx, "y": line.cy + top,
                             "text": line.text.strip(), "src": "ocr"}
         if i + 1 < tries:
             time.sleep(1.2)
@@ -546,7 +554,8 @@ def do_visit(game, card: dict, apply: bool) -> str:
         game.ui.back(wait=2)
         return "skipped"
 
-    game.ui.tap(action["x"], action["y"], wait=2.0)
+    game.ui.tap(action["x"], action["y"], wait=3.0)
+    time.sleep(1.5)                          # страница товара должна загрузиться
     if sig(screenshot()) == before:
         print("    ✗ экран не изменился после кнопки — назад")
         game.ui.back(wait=2)

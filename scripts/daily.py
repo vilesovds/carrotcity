@@ -35,7 +35,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
-from carrotcity import CarrotCity  # noqa: E402
+from carrotcity import CarrotCity, load_state, save_state  # noqa: E402
 
 LOG_DIR = os.path.join(ROOT, "logs")
 
@@ -167,6 +167,15 @@ def main() -> int:
         note = " (последнее известное)"
     else:
         note = ""
+    if bal is not None:
+        # реальный баланс вместо локальной оценки спин-скрипта (8 ноября:
+        # в state было 25, а на экране 73)
+        try:
+            st = load_state()
+            st["balance"] = bal
+            save_state(st)
+        except Exception:                                # noqa: BLE001
+            pass
     print(f"  баланс морковок: {bal if bal is not None else 'не виден на этом экране'}{note}")
     print(f"########## конец {datetime.now():%H:%M:%S} ##########\n")
 

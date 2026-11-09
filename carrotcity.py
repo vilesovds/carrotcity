@@ -550,6 +550,11 @@ class Ui:
             acted.append("unlock")
 
         focus = self.focus_window(win)
+        if any(m in focus.lower() for m in SECURE_OVERLAYS):
+            adb("shell", "input", "keyevent", "KEYCODE_BACK", timeout=8)
+            time.sleep(1.2)
+            acted.append("biometric")
+            focus = ""
         if "NotificationShade" in focus:
             # сворачиваем шторку командой: BACK со шторки иногда уводит на лаунчер
             adb("shell", "cmd", "statusbar", "collapse", timeout=8)
@@ -670,6 +675,36 @@ def ocr_norm(s: str) -> str:
     return low
 
 
+# Системные оверлеи, которые блокируют скриншот (FLAG_SECURE): запрос
+# биометрии OnePlus/Android. 10 ноября из-за него `screencap` отдавал 0 байт,
+# и падал весь daily-прогон («screencap не дал картинку за 3 попытки»).
+SECURE_OVERLAYS = ("biometricprompt", "biometricdialog", "biometricpromptview")
+
+
+def secure_overlay() -> str:
+    """Окно в фокусе, если это системный оверлей с запретом скриншотов.
+
+    Проверяем ТОЛЬКО окно в фокусе: `com.android.systemui` встречается в
+    `dumpsys window` всегда (список окон), по нему ловились ложные срабатывания.
+    """
+    win = adb("shell", "dumpsys", "window", timeout=8)
+    import re as _re
+    m = _re.search(r"mCurrentFocus=(Window\{[^}]*\})", win)
+    if not m:
+        return ""
+    focus = m.group(1)
+    return focus if any(k in focus.lower() for k in SECURE_OVERLAYS) else ""
+
+
+def dismiss_secure_overlay() -> bool:
+    """Закрыть запрос биометрии/системный оверлей (BACK). True, если был."""
+    if not secure_overlay():
+        return False
+    adb("shell", "input", "keyevent", "KEYCODE_BACK", timeout=8)
+    time.sleep(1.5)
+    return True
+
+
 def screenshot(tries: int = 3):
     """Скриншот экрана как PIL.Image (RGB).
 
@@ -697,6 +732,9 @@ def screenshot(tries: int = 3):
             return _try(raw)
         except Exception as exc:                     # noqa: BLE001
             last = exc
+            # пустой поток = экран защищён (биометрия/DRM): закрываем оверлей
+            if dismiss_secure_overlay():
+                continue
 
         # запасной канал: файл на устройстве, затем pull
         path = "/sdcard/pi-shot.png"
@@ -812,7 +850,8 @@ OZON_HOME_MARKS = ("искать на ozon", "пункт ozon")
 PROFILE_MARKS = ("в службе доставки", "ждут отзыва", "вы смотрели",
                  "ozon карта", "финансы", "джекпот")
 FOREIGN_MARKS = ("ozon travel", "авиабилеты", "в корзину", "купить сейчас",
-                 "доставим", "билеты и отели", "оформить заказ")
+                 "доставим", "билеты и отели", "оформить заказ",
+                 "ozon банк", "ozon bank")    # «Финансы»/банк Ozon — чужой экран
 GAME_CARD_MARKS = ("джекпот",)          # заголовок карточки входа в игру
 
 

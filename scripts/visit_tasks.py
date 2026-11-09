@@ -346,39 +346,45 @@ def to_top(game) -> bool:
 
 
 def scan_active(game, screens: int = 6) -> list[dict]:
-    """Собрать карточки списка, просматривая его ВНИЗ и ВВЕРХ.
+    """Собрать карточки списка: проход вниз, затем переоткрыть и ещё проход.
 
-    Односторонний проход терял задания: страница после наших сканов стоит
-    в произвольном месте, а «доехать до верха» прокруткой не выходит
-    (5 ноября: 4 задания «Посетите» были вверху, скан шёл с середины).
+    ВАЖНО (10 ноября): прокручивать список ВВЕРХ свайпом нельзя — свайп вниз
+    на этом телефоне система периодически принимает за жест «открыть шторку»
+    (пользователь видел, как панель опускается; проверено: 3/8 и даже 8/8
+    попыток при разной скорости). Поэтому «наверх» возвращаемся переоткрытием
+    страницы заданий (`to_top`: BACK + плитка «Задания»), а не жестом.
     """
     seen: dict[str, dict] = {}
     order: list[str] = []
     dups: dict[str, int] = {}
 
-    for direction in ("down", "up"):
+    def collect(cards: list[dict]) -> None:
+        for c in cards:
+            # одно и то же название бывает у РАЗНЫХ заданий (§4) —
+            # считаем повторы, чтобы в отчёте было их реальное число
+            if c["key"] in seen:
+                dups[c["key"]] = dups.get(c["key"], 1) + 1
+                continue
+            seen[c["key"]] = c
+            order.append(c["key"])
+
+    def pass_down(limit: int) -> None:
         prev: list[tuple[str, int]] | None = None
-        for _ in range(screens):
+        for _ in range(limit):
             ok, cards, _src = read_list(game, allow_dump=False)
             if not ok:
-                break
-            for c in cards:
-                # одно и то же название бывает у РАЗНЫХ заданий (§4) —
-                # считаем повторы, чтобы в отчёте было их реальное число
-                if c["key"] in seen:
-                    dups[c["key"]] = dups.get(c["key"], 1) + 1
-                    continue
-                seen[c["key"]] = c
-                order.append(c["key"])
+                return
+            collect(cards)
             state = [(c["title"], c["y"]) for c in cards]
             if state == prev:
-                break                       # страница не двигается — упёрлись
+                return                     # страница не двигается — упёрлись
             prev = state
-            if direction == "down":
-                game.ui.scroll_down(1)
-            else:
-                game.ui.scroll_up(1)
+            game.ui.scroll_down(1)         # палец вверх: шторку не открывает
             game.ui.stale = True
+
+    pass_down(screens)
+    if to_top(game):
+        pass_down(screens)
 
     cards = [seen[k] for k in order]
     for c in cards:

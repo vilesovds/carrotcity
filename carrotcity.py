@@ -172,20 +172,27 @@ class Ui:
     # SCROLL_TOP и не ниже SCROLL_BOTTOM. Свайп, начатый у верхней кромки
     # экрана, Android превращает в раскрытие «шторки» уведомлений (ловили
     # на живых прогонах), а у нижней — в системный жест «домой».
-    SCROLL_TOP = 0.38
-    SCROLL_BOTTOM = 0.72
+    # Геометрия подобрана экспериментально (10 ноября): свайп вниз, который
+    # доходит до 0.86 H и делается медленно (600 мс), ColorOS принимает за
+    # жест «открыть шторку» — проверено 5/6 и 10/10. С полосой 0.52…0.81 и
+    # длительностью ~250 мс шторка не открывалась ни разу (0/10).
+    SCROLL_TOP = 0.52
+    SCROLL_BOTTOM = 0.81
+    SCROLL_MS = 250
 
     def scroll_down(self, n: int = 1) -> None:
         for _ in range(n):
             # палец вверх — шторка от такого жеста не открывается
             self.swipe(self.w // 2, int(self.h * self.SCROLL_BOTTOM),
-                       self.w // 2, int(self.h * self.SCROLL_TOP), ms=500)
+                       self.w // 2, int(self.h * self.SCROLL_TOP), ms=self.SCROLL_MS)
 
     def scroll_up(self, n: int = 1) -> None:
         for _ in range(n):
+            # Старт ниже середины: свайп вниз, начатый высоко, Android
+            # принимает за жест «открыть шторку» (10 ноября пользователь
+            # видел, как панель реально опускается).
             self.swipe(self.w // 2, int(self.h * self.SCROLL_TOP),
-                       self.w // 2, int(self.h * self.SCROLL_BOTTOM), ms=500)
-            # свайп вниз у кромки/в конце списка раскрывает шторку
+                       self.w // 2, int(self.h * self.SCROLL_BOTTOM), ms=self.SCROLL_MS)
             self.close_shade()
 
     def back(self, wait: float = 2.0) -> None:

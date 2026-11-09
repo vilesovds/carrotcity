@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import sys
 import time
@@ -35,7 +36,8 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
-from carrotcity import CarrotCity, load_state, save_state  # noqa: E402
+from carrotcity import (CarrotCity, QuietNotifications,  # noqa: E402
+                        load_state, save_state)
 
 LOG_DIR = os.path.join(ROOT, "logs")
 
@@ -98,6 +100,14 @@ def main() -> int:
 
     import spin_lukoshko as spins
     import visit_tasks as tasks
+
+    # Без всплывающих уведомлений: heads-up перекрывает шапку и перехватывает
+    # тапы (10 ноября «дёргалась шторка» при прокрутке заданий).
+    quiet = QuietNotifications()
+    quiet.__enter__()
+    if quiet.changed:
+        atexit.register(quiet.__exit__)     # вернуть режим даже при падении
+        print("• уведомления: включён тихий режим (шторка не всплывёт)")
 
     game = CarrotCity(dry_run=not apply, verbose=True)
     results: dict[str, bool] = {}

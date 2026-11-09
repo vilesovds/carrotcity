@@ -799,6 +799,35 @@ def wait_screen_stable(ui, timeout: float = 25.0, diff: float = 0.004) -> None:
         prev = cur
 
 
+class QuietNotifications:
+    """Тихий режим (DND) на время прогона: без всплывающих уведомлений.
+
+    10 ноября пользователь видел, как во время прокрутки заданий «дёргается
+    шторка». Это heads-up уведомления Ozon: они выезжают сверху, перекрывают
+    шапку и перехватывают тапы. `adb shell cmd notification set_dnd none`
+    работает без root (проверено), а `zen_mode` восстанавливается в конце.
+    """
+
+    def __init__(self) -> None:
+        self.prev: str = ""
+        self.changed = False
+
+    @staticmethod
+    def mode() -> str:
+        return (adb("shell", "settings", "get", "global", "zen_mode", timeout=8) or "").strip()
+
+    def __enter__(self) -> "QuietNotifications":
+        self.prev = self.mode()
+        if self.prev == "0":                 # 0 = выключено (обычный режим)
+            adb("shell", "cmd", "notification", "set_dnd", "none", timeout=8)
+            self.changed = True
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self.changed:
+            adb("shell", "cmd", "notification", "set_dnd", "off", timeout=8)
+
+
 class KeepAlive:
     """Телефон гаснет через ~15 с; безвредные тапы в угол не дают уснуть."""
 

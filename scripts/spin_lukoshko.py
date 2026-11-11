@@ -292,42 +292,62 @@ def frame_sig(img) -> str:
     return hashlib.md5(img.convert("L").resize((48, 106)).tobytes()).hexdigest()
 
 
-def wait_spin_done(timeout: float = 45.0):
+def wait_spin_done(timeout: float = 45.0, save_dir: str | None = None):
     """Ждать, пока кнопка «ПОЙМАТЬ …» исчезнет и появится снова.
 
     Экран Лукошка постоянно анимирован (блики, «shine», «stars»), поэтому
     «попиксельная стабильность» не наступает никогда — ориентируемся на
     текст кнопки: во время вращения её нет, на экране приза она снова есть.
 
-    Возвращает (кадр | None, секунды). None — вращение не началось.
+    Возвращает (кадр | None, секунды, started). `started` — кнопка «ПОЙМАТЬ»
+    исчезала хотя бы на одном кадре, т.е. колесо реально запускалось.
+    Кадр None + started=False — тап не сработал (спин НЕ запустился).
     """
     t0 = time.time()
     started = False
     prev_sig = None
     stable = 0
+    shots = 0
+    last_shot_at = -10.0
     while time.time() - t0 < timeout:
         time.sleep(0.5)
         img = screenshot()
+        if save_dir and time.time() - t0 - last_shot_at >= 1.5 and shots < 12:
+            # отладочная серия: по ней видно, крутится колесо или экран стоит
+            shots += 1
+            last_shot_at = time.time() - t0
+            try:
+                small = img.copy()
+                small.thumbnail((540, 1200))
+                small.save(os.path.join(save_dir, f"spin-{shots:02d}.png"))
+                print(f"   [debug {time.time() - t0:5.1f}s] кадр {shots} "
+                      f"-> {save_dir}/spin-{shots:02d}.png")
+            except Exception as exc:                 # noqa: BLE001
+                print(f"   [debug] не смог сохранить кадр: {exc}")
         btn = read_button(img, require_cost=True, fast=True)
         if btn is None and payout_screen(img):
-            return img, time.time() - t0
+            return img, time.time() - t0, True
         # Итог спина бывает двух видов: экран приза с «ПОЙМАТЬ ЕЩЁ ЗА …» и
         # экран выплаты с «ВЕРНУТЬСЯ В ЛУКОШКО» (бывает после «N морковок»).
         done_screen = btn is not None or read_return(img) is not None
         sig_now = frame_sig(img)
+        if save_dir:
+            print(f"   [debug {time.time() - t0:5.1f}s] кнопка="
+                  f"{(btn['text'][:22] if btn else 'нет')!r} sig={sig_now[:8]}")
         stable = stable + 1 if sig_now == prev_sig else 0
         prev_sig = sig_now
         if started and time.time() - t0 > 32:
             # кнопки нет уже 30+ секунд — колесо остановилось, итог просто
             # нестандартный (реклама/Джекпот); не ждём полный таймаут
-            return img, time.time() - t0
+            return img, time.time() - t0, started
         if not done_screen:
             started = True
         elif started:
-            return img, time.time() - t0
+            return img, time.time() - t0, True
         elif time.time() - t0 > 8.0:
-            return None, time.time() - t0     # кнопка на месте — тап не сработал
-    return None, time.time() - t0
+            # кнопка на месте — тап не сработал
+            return None, time.time() - t0, False
+    return None, time.time() - t0, started
 
 
 def on_tasks_list(ui) -> bool:
@@ -451,7 +471,8 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
 
 
 def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False,
-        goto: bool = True, until_done: bool = False) -> int:
+        goto: bool = True, until_done: bool = False,
+        debug_dir: str | None = None) -> int:
     game = CarrotCity(dry_run=not apply, verbose=True)
     log = game.log
     state = load_state()
@@ -589,16 +610,30 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             break
 
         sig_before = frame_sig(img)
+        if debug_dir:
+            os.makedirs(debug_dir, exist_ok=True)
+            small = img.copy(); small.thumbnail((540, 1200))
+            small.save(os.path.join(debug_dir, f"spin-{i:02d}-before.png"))
+            log(f"• [debug] кадр до тапа: {debug_dir}/spin-{i:02d}-before.png "
+                f"(sig={sig_before[:8]}, кнопка @ {btn['x']},{btn['y']})")
         game.ui.tap(btn["x"], btn["y"], wait=1.0)
-        frame, waited = wait_spin_done()
+        frame, waited, started = wait_spin_done(save_dir=debug_dir)
         if frame is None:
             img_now = screenshot()
-            if frame_sig(img_now) == sig_before:
+            if not started:
+                # кнопка «ПОЙМАТЬ» ни разу не исчезла → спин НЕ запустился,
+                # даже если кадр как-то изменился (блики/анимация фона)
                 log(f"• вращение не началось за {waited:.1f} с — стоп "
-                    f"(тап не сработал или морковок не хватает)")
+                    f"(кнопка «ПОЙМАТЬ» на месте: тап не сработал "
+                    f"или морковок не хватает, sig={frame_sig(img_now)[:8]})")
                 break
-            # Экран всё же сменился: спин состоялся, но итоговый экран нестандартный
+            # Кнопка исчезала (колесо крутилось), но итог нестандартный
             log("• экран сменился, но кнопку/возврат не распознал — считаю спин")
+            if debug_dir:
+                small = img_now.copy(); small.thumbnail((540, 1200))
+                small.save(os.path.join(debug_dir, f"spin-{i:02d}-after.png"))
+                log(f"• [debug] кадр после: {debug_dir}/spin-{i:02d}-after.png "
+                    f"(sig={frame_sig(img_now)[:8]}, было {sig_before[:8]})")
             frame = img_now
 
         spins += 1
@@ -681,6 +716,9 @@ def main() -> int:
     ap.add_argument("--until-done", action="store_true",
                     help="крутить, пока есть попытки и морковки (бюджет = баланс)")
     ap.add_argument("--no-goto", dest="goto", action="store_false", help="не навигировать к Лукошку самому")
+    ap.add_argument("--debug-shots", nargs="?", const="shots/spin-debug",
+                    default=None, metavar="DIR",
+                    help="сохранять кадры до/во время/после спина (по умолчанию shots/spin-debug)")
     ap.add_argument("--status", action="store_true", help="только показать состояние экрана")
     args = ap.parse_args()
     if args.status:
@@ -689,7 +727,8 @@ def main() -> int:
     if args.until_done:
         max_spins = max(max_spins, 30)     # реальный лимит задаёт само приложение
     return run(max_spins=max_spins, budget=args.budget, apply=args.yes,
-               free_only=args.free_only, goto=args.goto, until_done=args.until_done)
+               free_only=args.free_only, goto=args.goto, until_done=args.until_done,
+               debug_dir=args.debug_shots)
 
 
 if __name__ == "__main__":

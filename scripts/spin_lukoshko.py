@@ -34,7 +34,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import carrotcity_ocr as ocr  # noqa: E402
-from carrotcity import CarrotCity, load_state, save_state, screenshot, today  # noqa: E402
+from carrotcity import (CarrotCity, flat_label, load_state, save_state,  # noqa: E402
+                        screenshot, today)
 
 SPIN_LABEL = re.compile(r"^[^а-яёa-z]*по[йи]мат", re.I)   # надпись кнопки с начала строки
 COST_RE = re.compile(r"(?:за|[з3][аa])\s*([0-9]{1,3})", re.I)   # «за 7», OCR: «3A 7»
@@ -321,62 +322,111 @@ def frame_sig(img) -> str:
     return hashlib.md5(img.convert("L").resize((48, 106)).tobytes()).hexdigest()
 
 
-def wait_spin_done(timeout: float = 45.0, save_dir: str | None = None):
-    """Ждать, пока кнопка «ПОЙМАТЬ …» исчезнет и появится снова.
+# OCR читает «ПОДРОБНЕЕ 0 ПРИЗЕ» (О → 0), поэтому [о0o] необязателен
+DETAIL_RE = re.compile(r"подробнее\s*[о0o]?\s*приз", re.I)
 
-    Экран Лукошка постоянно анимирован (блики, «shine», «stars»), поэтому
-    «попиксельная стабильность» не наступает никогда — ориентируемся на
-    текст кнопки: во время вращения её нет, на экране приза она снова есть.
 
-    Возвращает (кадр | None, секунды, started). `started` — кнопка «ПОЙМАТЬ»
-    исчезала хотя бы на одном кадре, т.е. колесо реально запускалось.
-    Кадр None + started=False — тап не сработал (спин НЕ запустился).
+def bottom_marks(img) -> dict:
+    """Что видно в нижней части экрана (0.70…1.0 H) — один OCR на кадр.
+
+    Экран приза (по описанию пользователя, 13 ноября): исчезает «ПОЙМАТЬ ЗА 7»
+    и появляются «ПОДРОБНЕЕ О ПРИЗЕ» + «ПОЙМАТЬ ЕЩЁ ЗА 7».
+    """
+    h = img.height
+    band = img.crop((0, int(h * 0.70), img.width, h))
+    txt = " ".join(flat_label(line.text) for line in ocr.ocr_best(band, psm=6))
+    return {
+        "detail": bool(DETAIL_RE.search(txt)),
+        "spin": "поймать" in txt,
+        "return": any(k in txt for k in ("вернуться", "закрыть", "продолжить", "понятно")),
+        "text": txt,
+    }
+
+
+def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
+                   start_timeout: float = 6.0):
+    """Ждать завершения спина: кнопка «ПОЙМАТЬ …» пропала → экран приза.
+
+    Начало спина — исчезает кнопка «ПОЙМАТЬ ЗА 7»/«ПОЙМАТЬ ПРИЗ».
+    Конец — появляются «ПОДРОБНЕЕ О ПРИЗЕ» и «ПОЙМАТЬ ЕЩЁ ЗА 7» (13 ноября;
+    раньше ориентировались только на возврат кнопки «ПОЙМАТЬ», из-за чего
+    ждали до 32–45 с).
+
+    Возвращает (кадр | None, секунды, started). `started` — кнопка исчезала,
+    т.е. колесо реально запускалось. Кадр None + started=False — тап не сработал.
     """
     t0 = time.time()
-    started = False
-    prev_sig = None
-    stable = 0
     shots = 0
     last_shot_at = -10.0
-    while time.time() - t0 < timeout:
-        time.sleep(0.5)
+
+    def save_shot(img, mark: str) -> None:
+        nonlocal shots, last_shot_at
+        if not save_dir:
+            return
+        shots += 1
+        last_shot_at = time.time() - t0
+        try:
+            small = img.copy()
+            small.thumbnail((540, 1200))
+            small.save(os.path.join(save_dir, f"spin-{shots:02d}.png"))
+            print(f"   [debug {time.time() - t0:5.1f}s] кадр {shots} ({mark}) "
+                  f"-> {save_dir}/spin-{shots:02d}.png")
+        except Exception as exc:                     # noqa: BLE001
+            print(f"   [debug] не смог сохранить кадр: {exc}")
+
+    # --- фаза 1: старт (кнопка «ПОЙМАТЬ» исчезла) ---
+    started = False
+    while time.time() - t0 < start_timeout:
+        time.sleep(0.4)
         img = screenshot()
-        if save_dir and time.time() - t0 - last_shot_at >= 1.5 and shots < 12:
-            # отладочная серия: по ней видно, крутится колесо или экран стоит
-            shots += 1
-            last_shot_at = time.time() - t0
-            try:
-                small = img.copy()
-                small.thumbnail((540, 1200))
-                small.save(os.path.join(save_dir, f"spin-{shots:02d}.png"))
-                print(f"   [debug {time.time() - t0:5.1f}s] кадр {shots} "
-                      f"-> {save_dir}/spin-{shots:02d}.png")
-            except Exception as exc:                 # noqa: BLE001
-                print(f"   [debug] не смог сохранить кадр: {exc}")
         btn = read_button(img, require_cost=True, fast=True)
-        if btn is None and payout_screen(img):
-            return img, time.time() - t0, True
-        # Итог спина бывает двух видов: экран приза с «ПОЙМАТЬ ЕЩЁ ЗА …» и
-        # экран выплаты с «ВЕРНУТЬСЯ В ЛУКОШКО» (бывает после «N морковок»).
-        done_screen = btn is not None or read_return(img) is not None
-        sig_now = frame_sig(img)
+        if save_dir and time.time() - t0 - last_shot_at >= 1.2:
+            save_shot(img, "старт")
         if save_dir:
             print(f"   [debug {time.time() - t0:5.1f}s] кнопка="
-                  f"{(btn['text'][:22] if btn else 'нет')!r} sig={sig_now[:8]}")
-        stable = stable + 1 if sig_now == prev_sig else 0
-        prev_sig = sig_now
-        if started and time.time() - t0 > 32:
-            # кнопки нет уже 30+ секунд — колесо остановилось, итог просто
-            # нестандартный (реклама/Джекпот); не ждём полный таймаут
-            return img, time.time() - t0, started
-        if not done_screen:
+                  f"{(btn['text'][:22] if btn else 'нет')!r}")
+        if btn is None:
             started = True
-        elif started:
-            return img, time.time() - t0, True
-        elif time.time() - t0 > 8.0:
-            # кнопка на месте — тап не сработал
-            return None, time.time() - t0, False
-    return None, time.time() - t0, started
+            break
+
+    if not started:
+        # кнопка на месте — тап не сработал
+        return None, time.time() - t0, False
+    started_at = time.time() - t0
+
+    # --- фаза 2: конец (экран приза или выплаты) ---
+    marks = {"detail": False, "spin": False, "return": False, "text": ""}
+    last_ocr = -10.0
+    while time.time() - t0 < timeout:
+        time.sleep(0.3)
+        img = screenshot()
+        # Быстрый предфильтр (пиксели, ~2 мс): кнопки приза жёлтые и высокие
+        # (на живом кадре — полоса (2106,162)). OCR полосы (~1 с) запускаем
+        # только когда такая кнопка есть, иначе раз в 2 с для «подробнее».
+        h = img.height
+        bands = [b for b in yellow_bands(img)
+                 if b[0] > h * 0.70 and b[1] > 100]
+        has_button = bool(bands)
+        if has_button or time.time() - t0 - last_ocr >= 2.0:
+            last_ocr = time.time() - t0
+            marks = bottom_marks(img)
+        else:
+            continue
+        if save_dir and (marks["detail"] or marks["return"] or marks["spin"]
+                         or time.time() - t0 - last_shot_at >= 2.0):
+            save_shot(img, "приз" if (marks["detail"] or marks["return"]) else "вращение")
+        if save_dir:
+            print(f"   [debug {time.time() - t0:5.1f}s] подробнее="
+                  f"{marks['detail']} кнопка={marks['spin']} "
+                  f"возврат={marks['return']}")
+        if marks["detail"] or marks["return"] or marks["spin"]:
+            took = time.time() - t0
+            if took > 20:
+                print(f"   · спин занял {took:.0f} с (обычно ~15): "
+                      f"экран приза дорисовывался долго")
+            return img, took, True
+
+    return img, time.time() - t0, True
 
 
 def on_tasks_list(ui) -> bool:

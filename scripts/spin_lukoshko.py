@@ -236,13 +236,42 @@ def find_spin_button(game, img=None) -> dict | None:
     return read_state(game, img)[1]
 
 
-def prize_title(game, img=None, refresh: bool = True) -> str:
-    """Название приза: сначала a11y, иначе OCR верхней части экрана.
+def prize_title(game, img=None, refresh: bool = True, tries: int = 3) -> str:
+    """Название приза (с повторами, пока экран дорисовывается).
 
-    Экран приза дорисовывается 1–2 с после остановки колеса, поэтому дамп
-    пробуем несколько раз: на живом прогоне 4 ноября без этого половина
-    призов читалась как «68$ &% Призы» из шапки.
+    Экран приза появляется не сразу: 12–13 ноября в отладке видно, что через
+    0.5–2 с после кнопки название ещё не нарисовано и выходит «?».
+    Поэтому читаем до 3 раз с паузой; мусор («?», «48 часов y») не принимаем.
     """
+    best = "?"
+    for attempt in range(tries):
+        title = _prize_once(game, img, refresh)
+        if _prize_ok(title):
+            return title
+        if title and title != "?" and best == "?":
+            best = title
+        if attempt + 1 < tries:
+            time.sleep(1.3)
+            img = None                      # новый кадр
+    return best
+
+
+def _prize_ok(title: str) -> bool:
+    """Похоже ли прочитанное на название приза (а не на «?»/обрывок).
+
+    Отсекаем «48 часов y» (букв мало, а слово-единица времени обрезано) и
+    прочие хвосты экрана: нужно ≥ 8 букв и хотя бы одно слово от 4 букв.
+    """
+    t = (title or "").strip()
+    if len(t) < 8:
+        return False
+    letters = sum(ch.isalpha() for ch in t)
+    words = [w for w in re.split(r"[^\wА-Яа-яЁё]+", t) if len(w) >= 4]
+    return letters >= 8 and bool(words)
+
+
+def _prize_once(game, img=None, refresh: bool = True) -> str:
+    """Одно чтение названия приза: a11y, затем OCR верхней половины."""
     for attempt in range(1):
         if refresh:
             game.ui.refresh(retries=1)

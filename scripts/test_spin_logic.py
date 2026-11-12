@@ -179,6 +179,19 @@ def test_prize_title_skips_chrome():
     print("ok: приз читается не из строки состояния и не из заголовка «Призы»")
 
 
+def test_prize_quality_gate():
+    """«?» и обрывки не считаются названием приза (12–13 ноября)."""
+    import spin_lukoshko as S
+    bad = ["?", "", "48 часов y", "5", "…"]
+    good = ["СКИДКА 20% НА ПОЛЕЗНЫЕ ДЕСЕРТЫ", "100 ВАУ-БАЛЛОВ",
+            "СКИДКА 15% НА ТОВАРЫ ДЛЯ КРАСОТЫ"]
+    for t in bad:
+        assert not S._prize_ok(t), f"мусор принят за приз: {t!r}"
+    for t in good:
+        assert S._prize_ok(t), f"нормальный приз отвергнут: {t!r}"
+    print("ok: «?» и обрывки не принимаются за название приза")
+
+
 if __name__ == "__main__":
     test_bands()
     test_parse_label_tolerates_ocr_noise()
@@ -190,4 +203,5 @@ if __name__ == "__main__":
     test_tile_exact_match()
     test_unreadable_price_keeps_button()
     test_prize_title_skips_chrome()
+    test_prize_quality_gate()
     print("все тесты прошли")

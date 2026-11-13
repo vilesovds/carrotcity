@@ -1076,6 +1076,13 @@ class CarrotCity:
 
             if kind == "profile":
                 pt = self.game_entry_point(img)
+                if pt is None:
+                    # профиль дорисовывается: 14 ноября карточка «Джекпот» не
+                    # распозналась на первом кадре, скрипт ушёл прокручивать и
+                    # потерял профиль. Даём второй шанс без прокрутки.
+                    time.sleep(1.5)
+                    img = screenshot()
+                    pt = self.game_entry_point(img)
                 if pt:
                     self.log(f"• тап по карточке игры «Джекпот» ({pt[0]},{pt[1]})")
                     self.ui.tap(*pt, wait=4)

@@ -1,6 +1,6 @@
 {
-  "spins_total": 160,
-  "free_spin_used_on": "2026-11-13",
+  "spins_total": 167,
+  "free_spin_used_on": "2026-11-14",
   "prizes": [
     {
       "date": "2026-11-02",
@@ -806,8 +806,44 @@
       "date": "2026-11-13",
       "title": "” ха часов Мили Ozon Travel",
       "cost": 7
+    },
+    {
+      "date": "2026-11-13",
+      "title": "СКИДКА 20% HA НОЖИ SAMURA",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-13",
+      "title": "48 часов",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-13",
+      "title": "VILLEROY & BOCH СКИДКА 15% НА ПОСУДУ",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-13",
+      "title": "48 часов",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-13",
+      "title": "СКИДКА 20% НА КОФЕ ITALCO",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-14",
+      "title": "Жо & САЕСТЕ СКИДКА 20% НА ПОСТЕЛЬНОЕ БЕЛЬЕ И",
+      "cost": 0
+    },
+    {
+      "date": "2026-11-14",
+      "title": "48 часов",
+      "cost": 7
     }
   ],
   "spin_price": 7,
-  "balance": 62
+  "balance": 109,
+  "jackpot_tap_failed": true
 }

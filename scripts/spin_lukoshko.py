@@ -637,6 +637,14 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
         game.ui.wake()
         img, btn = read_state(game)
         if not btn:
+            # 14 ноября: последний спин заканчивается НЕ кнопкой «ПОЙМАТЬ …»,
+            # а экраном «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» с кнопкой
+            # «ПЕРЕЙТИ К ФОРТУНАТЕ». Раньше скрипт этого не проверял и
+            # несколько раз жал «ВЕРНУТЬСЯ В ЛУКОШКО» по кругу.
+            if attempts_over(img) or spins_unavailable(img):
+                log("• попытки на сегодня закончились "
+                    "(на экране «ПЕРЕЙТИ К ФОРТУНАТЕ») — стоп")
+                break
             if misses < 3:
                 misses += 1
                 log(f"• кнопку не видно ({misses}/3) — беру новый кадр")

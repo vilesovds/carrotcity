@@ -192,6 +192,76 @@ def test_prize_quality_gate():
     print("ok: «?» и обрывки не принимаются за название приза")
 
 
+def prize_screen(with_button: bool = True, detail: bool = True) -> Image.Image:
+    """Экран приза: описание «ПОДРОБНЕЕ О ПРИЗЕ» и (не всегда) «ПОЙМАТЬ ЕЩЁ ЗА 7»."""
+    img = Image.new("RGB", (1080, 2400), BG)
+    d = ImageDraw.Draw(img)
+    f = ImageFont.truetype(FONT, 46)
+    if detail:
+        d.text((120, 1760), "ПОДРОБНЕЕ О ПРИЗЕ", font=f, fill=(255, 255, 255))
+    if with_button:
+        d.rectangle([36, 2020, 1044, 2200], fill=YELLOW)
+        fb = ImageFont.truetype(FONT, 62)
+        d.text((250, 2070), "ПОЙМАТЬ ЕЩЁ ЗА 7", font=fb, fill=(38, 28, 8))
+    return img
+
+
+def test_spin_end_needs_button_back():
+    """Конец спина — «подробнее» И «поймать» вместе (баг 15 ноября).
+
+    Во время вращения старый текст приза ещё виден, и старое условие
+    (`detail or spin or return`) засчитывало конец через ~4–5 с — половина
+    записей в state.json была дублями, а тап уходил в крутящееся колесо.
+    """
+    spinning = sl.bottom_marks(prize_screen(with_button=False))
+    assert spinning["detail"] and not spinning["spin"], spinning
+    done = sl.bottom_marks(prize_screen(with_button=True))
+    assert done["detail"] and done["spin"], done
+    print("ok: конец спина — «подробнее» + «поймать» вместе, не «подробнее» в одиночку")
+
+
+def test_wait_spin_done_ignores_old_prize_screen():
+    """Функциональная проверка wait_spin_done на последовательности кадров.
+
+    Кадры: CTA на месте → колесо (CTA нет) → старый приз с «ПОДРОБНЕЕ О ПРИЗЕ»
+    (кнопки ещё нет) → старый приз → приз с вернувшейся кнопкой. Конец должен
+    засчитаться ТОЛЬКО на последнем, иначе — дубли призов (15 ноября).
+    """
+    frames = [prize_screen(with_button=True),
+              prize_screen(with_button=False),
+              prize_screen(with_button=False),
+              prize_screen(with_button=False),
+              prize_screen(with_button=False),
+              prize_screen(with_button=True)]
+    left = list(frames)
+
+    def fake_shot():
+        return left.pop(0) if len(left) > 1 else left[0]
+
+    old = sl.screenshot
+    sl.screenshot = fake_shot
+    try:
+        frame, took, started, finished = sl.wait_spin_done(timeout=15, start_timeout=5)
+    finally:
+        sl.screenshot = old
+    assert started, "старт не распознан"
+    assert finished, "конец не распознан"
+    assert took > 0.6, f"конец засчитан слишком рано: {took:.1f} с"
+    print("ok: wait_spin_done не считает концом старый экран приза")
+
+
+def test_timer_label_is_not_that_button():
+    """Подпись таймера «Бесплатный приз можно поймать через …» — не кнопка."""
+    img = Image.new("RGB", (1080, 2400), BG)
+    d = ImageDraw.Draw(img)
+    f = ImageFont.truetype(FONT, 44)
+    d.text((60, 1900), "Бесплатный приз можно поймать через", font=f, fill=(230, 210, 255))
+    marks = sl.bottom_marks(img)
+    assert not marks["spin"], marks
+    assert not (marks["detail"] and marks["spin"]), marks
+    print("ok: подпись таймера не считается кнопкой «ПОЙМАТЬ»")
+
+
 if __name__ == "__main__":
     test_bands()
     test_parse_label_tolerates_ocr_noise()
@@ -204,4 +274,7 @@ if __name__ == "__main__":
     test_unreadable_price_keeps_button()
     test_prize_title_skips_chrome()
     test_prize_quality_gate()
+    test_spin_end_needs_button_back()
+    test_wait_spin_done_ignores_old_prize_screen()
+    test_timer_label_is_not_that_button()
     print("все тесты прошли")

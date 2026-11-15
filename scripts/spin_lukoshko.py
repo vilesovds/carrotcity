@@ -331,13 +331,20 @@ def bottom_marks(img) -> dict:
 
     Экран приза (по описанию пользователя, 13 ноября): исчезает «ПОЙМАТЬ ЗА 7»
     и появляются «ПОДРОБНЕЕ О ПРИЗЕ» + «ПОЙМАТЬ ЕЩЁ ЗА 7».
+
+    `spin` — именно НАДПИСЬ КНОПКИ (по началу строки, `SPIN_LABEL`): подпись
+    таймера «Бесплатный приз можно поймать через …» тоже содержит «поймать»,
+    и раньше из-за подстрочного поиска во время вращения с базового экрана
+    сразу выходило «спин закончен».
     """
     h = img.height
     band = img.crop((0, int(h * 0.70), img.width, h))
-    txt = " ".join(flat_label(line.text) for line in ocr.ocr_best(band, psm=6))
+    lines = ocr.ocr_best(band, psm=6)
+    texts = [flat_label(line.text) for line in lines]
+    txt = " ".join(texts)
     return {
         "detail": bool(DETAIL_RE.search(txt)),
-        "spin": "поймать" in txt,
+        "spin": any(SPIN_LABEL.match(t) for t in texts),
         "return": any(k in txt for k in ("вернуться", "закрыть", "продолжить", "понятно")),
         "text": txt,
     }
@@ -345,15 +352,22 @@ def bottom_marks(img) -> dict:
 
 def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
                    start_timeout: float = 6.0):
-    """Ждать завершения спина: кнопка «ПОЙМАТЬ …» пропала → экран приза.
+    """Ждать завершения спина.
 
-    Начало спина — исчезает кнопка «ПОЙМАТЬ ЗА 7»/«ПОЙМАТЬ ПРИЗ».
-    Конец — появляются «ПОДРОБНЕЕ О ПРИЗЕ» и «ПОЙМАТЬ ЕЩЁ ЗА 7» (13 ноября;
-    раньше ориентировались только на возврат кнопки «ПОЙМАТЬ», из-за чего
-    ждали до 32–45 с).
+    НАЧАЛО — исчезла жёлтая кнопка внизу. Проверяем ПИКСЕЛИ, а не OCR: `read_button`
+    с `require_cost=True` возвращал None и когда цена не читалась
+    («ПОЙМАТЬ 3A а»), и это считалось «кнопка пропала» → фаза 2 сразу видела
+    старый экран приза. На этом 15 ноября ловились ложные концы спинов: из 15
+    записей 7 были дублями/мусором, а тап приходился в ещё крутящееся колесо.
 
-    Возвращает (кадр | None, секунды, started). `started` — кнопка исчезала,
-    т.е. колесо реально запускалось. Кадр None + started=False — тап не сработал.
+    КОНЕЦ — «ПОДРОБНЕЕ О ПРИЗЕ» И «ПОЙМАТЬ …» одновременно (описание
+    пользователя, 13 ноября) либо «ВЕРНУТЬСЯ В ЛУКОШКО» на экране выплаты.
+    `detail` САМ ПО СЕБЕ концом не считается: во время вращения старый текст
+    приза ещё виден.
+
+    Возвращает (кадр | None, секунды, started, finished):
+      started=False  — кнопка не исчезала: тап не сработал (можно повторить);
+      finished=False — маркера конца не дождались (нужно проверить кнопку на кадре).
     """
     t0 = time.time()
     shots = 0
@@ -374,25 +388,25 @@ def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
         except Exception as exc:                     # noqa: BLE001
             print(f"   [debug] не смог сохранить кадр: {exc}")
 
-    # --- фаза 1: старт (кнопка «ПОЙМАТЬ» исчезла) ---
+    def cta_band(img) -> bool:
+        """Есть ли внизу высокая жёлтая кнопка (CTA спина). ~2 мс."""
+        h = img.height
+        return any(b[0] > h * 0.70 and b[1] >= 90 for b in yellow_bands(img))
+
+    # --- фаза 1: старт (жёлтая кнопка внизу исчезла) ---
     started = False
+    img = None
     while time.time() - t0 < start_timeout:
-        time.sleep(0.4)
+        time.sleep(0.25)
         img = screenshot()
-        btn = read_button(img, require_cost=True, fast=True)
         if save_dir and time.time() - t0 - last_shot_at >= 1.2:
             save_shot(img, "старт")
-        if save_dir:
-            print(f"   [debug {time.time() - t0:5.1f}s] кнопка="
-                  f"{(btn['text'][:22] if btn else 'нет')!r}")
-        if btn is None:
+        if not cta_band(img):
             started = True
             break
 
     if not started:
-        # кнопка на месте — тап не сработал
-        return None, time.time() - t0, False
-    started_at = time.time() - t0
+        return None, time.time() - t0, False, False
 
     # --- фаза 2: конец (экран приза или выплаты) ---
     marks = {"detail": False, "spin": False, "return": False, "text": ""}
@@ -403,11 +417,7 @@ def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
         # Быстрый предфильтр (пиксели, ~2 мс): кнопки приза жёлтые и высокие
         # (на живом кадре — полоса (2106,162)). OCR полосы (~1 с) запускаем
         # только когда такая кнопка есть, иначе раз в 2 с для «подробнее».
-        h = img.height
-        bands = [b for b in yellow_bands(img)
-                 if b[0] > h * 0.70 and b[1] > 100]
-        has_button = bool(bands)
-        if has_button or time.time() - t0 - last_ocr >= 2.0:
+        if cta_band(img) or time.time() - t0 - last_ocr >= 2.0:
             last_ocr = time.time() - t0
             marks = bottom_marks(img)
         else:
@@ -419,14 +429,17 @@ def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
             print(f"   [debug {time.time() - t0:5.1f}s] подробнее="
                   f"{marks['detail']} кнопка={marks['spin']} "
                   f"возврат={marks['return']}")
-        if marks["detail"] or marks["return"] or marks["spin"]:
+        # Конец: кнопка «ПОЙМАТЬ …» ВЕРНУЛАСЬ (и есть описание приза) либо
+        # экран выплаты с «ВЕРНУТЬСЯ В ЛУКОШКО».
+        if marks["return"] or (marks["detail"] and marks["spin"]):
             took = time.time() - t0
             if took > 20:
                 print(f"   · спин занял {took:.0f} с (обычно ~15): "
                       f"экран приза дорисовывался долго")
-            return img, took, True
+            return img, took, True, True
 
-    return img, time.time() - t0, True
+    return img, time.time() - t0, True, False
+
 
 
 def on_tasks_list(ui) -> bool:
@@ -616,6 +629,7 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
     spins = spent = 0
     returns = 0
     misses = 0
+    retaps = 0            # тапы, которые не запустили вращение (повторяем 2 раза)
     # Правило пользователя (3 ноября): крутить, пока есть морковки и попытки.
     # Бюджет, вычесленный из баланса, нельзя трактовать как «кончились
     # морковки»: баланс не виден на экране приза/Лукошка, а призы-морковки
@@ -704,24 +718,35 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             log(f"• [debug] кадр до тапа: {debug_dir}/spin-{i:02d}-before.png "
                 f"(sig={sig_before[:8]}, кнопка @ {btn['x']},{btn['y']})")
         game.ui.tap(btn["x"], btn["y"], wait=0.35)
-        frame, waited, started = wait_spin_done(save_dir=debug_dir)
-        if frame is None:
-            img_now = screenshot()
-            if not started:
-                # кнопка «ПОЙМАТЬ» ни разу не исчезла → спин НЕ запустился,
-                # даже если кадр как-то изменился (блики/анимация фона)
-                log(f"• вращение не началось за {waited:.1f} с — стоп "
-                    f"(кнопка «ПОЙМАТЬ» на месте: тап не сработал "
-                    f"или морковок не хватает, sig={frame_sig(img_now)[:8]})")
-                break
-            # Кнопка исчезала (колесо крутилось), но итог нестандартный
-            log("• экран сменился, но кнопку/возврат не распознал — считаю спин")
-            if debug_dir:
-                small = img_now.copy(); small.thumbnail((540, 1200))
-                small.save(os.path.join(debug_dir, f"spin-{i:02d}-after.png"))
-                log(f"• [debug] кадр после: {debug_dir}/spin-{i:02d}-after.png "
-                    f"(sig={frame_sig(img_now)[:8]}, было {sig_before[:8]})")
-            frame = img_now
+        frame, waited, started, finished = wait_spin_done(save_dir=debug_dir)
+        if not started:
+            # Жёлтая кнопка внизу не исчезла — тап не сработал. Раньше такой
+            # случай молча считался спином (и писал в state старый приз).
+            if retaps < 2:
+                retaps += 1
+                log(f"• вращение не началось за {waited:.1f} с — повторяю тап "
+                    f"({retaps}/2)")
+                time.sleep(1.0)
+                continue
+            log(f"• вращение не начинается ({waited:.1f} с) — стоп "
+                f"(кнопка «ПОЙМАТЬ» на месте, проверьте экран)")
+            break
+        if not finished:
+            # Маркер конца не появился. Если кнопка «ПОЙМАТЬ …» на последнем
+            # кадре на месте — спин так и не запустился (тап мимо), повторяем.
+            if retaps < 2 and read_button(frame) is not None:
+                retaps += 1
+                log(f"• тап не запустил вращение (кнопка на месте) — пробую ещё "
+                    f"({retaps}/2)")
+                time.sleep(1.0)
+                continue
+            log("• конец спина не распознан — считаю спин по факту вращения")
+        retaps = 0
+        if debug_dir:
+            small = frame.copy(); small.thumbnail((540, 1200))
+            small.save(os.path.join(debug_dir, f"spin-{i:02d}-after.png"))
+            log(f"• [debug] кадр после: {debug_dir}/spin-{i:02d}-after.png "
+                f"(sig={frame_sig(frame)[:8]}, было {sig_before[:8]})")
 
         spins += 1
         spent += cost

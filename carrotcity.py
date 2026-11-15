@@ -712,6 +712,33 @@ def dismiss_secure_overlay() -> bool:
     return True
 
 
+# Быстрый канал скриншота: `screencap` без PNG-кодирования на телефоне.
+# Замеры 15 ноября (OnePlus 9, 1080x2400): PNG (exec-out screencap -p) — 1.05 с,
+# сырой RGBA — 0.75 с. В цикле спинов скриншот берётся 5–6 раз за спин, поэтому
+# разница ~2 с/спин. Формат проверяем по заголовку (w, h, format=1/RGBA_8888);
+# если что-то не сходится — навсегда возвращаемся к PNG (он всегда работает).
+_RAW_SHOT_OK = True
+
+
+def _screenshot_raw():
+    """Кадр без PNG: None — пустой поток, ValueError — канал не подходит."""
+    import struct
+
+    import numpy as np
+    from PIL import Image
+
+    buf = adb("exec-out", "screencap", binary=True)
+    if not buf:
+        return None                       # экран защищён (FLAG_SECURE) — как и у PNG
+    if len(buf) < 16:
+        return None
+    w, h, fmt = struct.unpack("<III", buf[:12])
+    if fmt != 1 or w <= 0 or h <= 0 or len(buf) - 16 != w * h * 4:
+        raise ValueError(f"raw screencap: неожидаемый формат w={w} h={h} fmt={fmt}")
+    arr = np.frombuffer(buf[16:], dtype="uint8").reshape(h, w, 4)
+    return Image.fromarray(np.ascontiguousarray(arr[:, :, :3]), "RGB")
+
+
 def screenshot(tries: int = 3):
     """Скриншот экрана как PIL.Image (RGB).
 
@@ -724,6 +751,7 @@ def screenshot(tries: int = 3):
     `adb shell screencap -p /sdcard/...` + `adb pull` (иногда exec-out
     обрезает поток, а файл на телефоне пишется целиком).
     """
+    global _RAW_SHOT_OK
     from PIL import Image
 
     last: Exception | None = None
@@ -734,6 +762,13 @@ def screenshot(tries: int = 3):
         return img.convert("RGB")
 
     for i in range(tries):
+        if _RAW_SHOT_OK:
+            try:
+                img = _screenshot_raw()
+                if img is not None:
+                    return img
+            except Exception:                    # noqa: BLE001 — канал не подошёл
+                _RAW_SHOT_OK = False
         raw = adb("exec-out", "screencap", "-p", binary=True)
         try:
             return _try(raw)

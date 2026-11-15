@@ -4,3 +4,5 @@ shots/*.jpg
 __pycache__/
 refs/tessdata/*.traineddata
 logs/
+*.mp4
+shots/

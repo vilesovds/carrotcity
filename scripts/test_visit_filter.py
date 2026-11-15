@@ -498,6 +498,64 @@ def test_bonus_card_button_found():
     print("ok: кнопка «ЗАБРАТЬ» в карточке бонуса находится по OCR")
 
 
+def two_line_tasks_image() -> Image.Image:
+    """Две карточки с ОДИНАКОВОЙ первой строкой заголовка (скриншот 15 ноября).
+
+    Вёрстка переносит длинный заголовок на вторую строку: «Посетите раздел
+    с товарами» + «для красивой улыбки». Пока вторая строка терялась, обе
+    карточки имели один заголовок и вторая считалась «уже сделанной».
+    """
+    from PIL import ImageDraw, ImageFont
+
+    img = Image.new("RGB", (1080, 2400), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    f_head = ImageFont.truetype(FONT, 60)
+    f_title = ImageFont.truetype(FONT, 46)
+    f_small = ImageFont.truetype(FONT, 40)
+    d.text((400, 600), "ЗАДАНИЯ", font=f_head, fill=(20, 20, 20))
+    for i, tab in enumerate(("Активные", "Выполненные", "Архив")):
+        d.text((60 + i * 330, 720), tab, font=f_small, fill=(20, 20, 20))
+    rows = (("товарами", "для красивой улыбки"),
+            ("товарами", "для ухода за волосами"),
+            ("бытовой химией", ""))
+    y = 1000
+    for tail, second in rows:
+        d.rectangle([60, y - 60, 160, y + 40], fill=(60, 90, 200))       # иконка
+        d.text((190, y - 25), f"Посетите раздел с {tail}", font=f_title, fill=(15, 15, 15))
+        d.text((900, y - 25), "5", font=f_small, fill=(15, 15, 15))      # награда
+        if second:
+            d.text((190, y + 45), second, font=f_title, fill=(15, 15, 15))
+        d.text((190, y + 130), "05:20:12", font=f_small, fill=(120, 120, 120))
+        y += 294
+    return img
+
+
+def test_card_title_takes_second_line():
+    """Вторая строка заголовка склеивается с первой (баг 15 ноября).
+
+    «Посетите раздел с товарами» + «для красивой улыбки» — это ОДНА карточка,
+    и без второй строки две разные карточки становились неотличимы.
+    """
+    cards = vt.ocr_cards(two_line_tasks_image())
+    titles = [c["title"] for c in cards]
+    assert len(cards) == 3, titles
+    assert "для красивой улыбки" in titles[0], titles
+    assert "для ухода за волосами" in titles[1], titles
+    assert "05:20" not in " ".join(titles), titles      # таймер не приклеился
+    assert all(c["visit"] for c in cards), titles
+    print("ok: вторая строка заголовка склеивается, карточки различимы")
+
+
+def test_same_first_line_cards_both_processed():
+    """Нельзя пропустить вторую карточку с тем же началом заголовка."""
+    cards = vt.ocr_cards(two_line_tasks_image())
+    first, second = cards[0], cards[1]
+    tried = [{"title": first["title"], "y": first["y"]}]
+    assert not vt._was_tried(second, tried), "вторая карточка считается уже сделанной"
+    assert vt._was_tried(dict(first, y=first["y"] + 40), tried), "та же карточка не узнана"
+    print("ok: карточки с одинаковым началом заголовка не схлопываются в одну")
+
+
 def test_clean_title_strips_icon_garbage():
     """Иконка карточки даёт мусорные БУКВЫ перед заголовком (баг 5 ноября).
 
@@ -533,4 +591,6 @@ if __name__ == "__main__":
     test_list_cards_falls_back_to_ocr()
     test_bonus_card_button_found()
     test_clean_title_strips_icon_garbage()
+    test_card_title_takes_second_line()
+    test_same_first_line_cards_both_processed()
     print("все тесты прошли")

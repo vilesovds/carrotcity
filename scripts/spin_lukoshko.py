@@ -703,7 +703,7 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             small.save(os.path.join(debug_dir, f"spin-{i:02d}-before.png"))
             log(f"• [debug] кадр до тапа: {debug_dir}/spin-{i:02d}-before.png "
                 f"(sig={sig_before[:8]}, кнопка @ {btn['x']},{btn['y']})")
-        game.ui.tap(btn["x"], btn["y"], wait=1.0)
+        game.ui.tap(btn["x"], btn["y"], wait=0.35)
         frame, waited, started = wait_spin_done(save_dir=debug_dir)
         if frame is None:
             img_now = screenshot()
@@ -730,19 +730,31 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             state["free_spin_used_on"] = today()
             free_used = True
 
-        _, nxt = read_state(game, frame)
+        # Дерево a11y — от какого-то прошлого экрана (на экране приза дамп
+        # больше не берём). Помечаем устаревшим — иначе `prize_title()` прочитает
+        # «приз» из старых узлов (например кнопку «КУПИТЬ БИЛЕТ ЗА 55»).
+        game.ui.stale = True
+        # Раньше здесь стоял `read_state(game, frame)`: ещё один OCR всего кадра
+        # приза (1.5 с на спин) ради уточнения цены из a11y — причём a11y в нём
+        # был выключен заведомо, т.е. ветка `cost_src == "a11y"` не срабатывала
+        # никогда. 15 ноября на 15 спинов это давало ~22 с впустую.
         prize = prize_title(game, frame, refresh=False)
-        if nxt and nxt.get("cost") is not None and nxt.get("cost_src") == "a11y":
-            state["spin_price"] = nxt["cost"]
         log(f"   выпало: «{prize[:60]}»  ({time.time() - t0:.1f} с)")
 
         if until_done:
+            # Баланса на экране приза НЕТ вообще (AGENTS §10.4), поэтому дамп +
+            # balance/balance_ocr после каждого спина были чистой потерей:
+            # `uiautomator dump` — 2.4 с (а на анимированном экране до 10 с),
+            # OCR шапки — 1.4 с. На видео 15 ноября между «приз показан» и
+            # следующим тапом проходило 34 с. Теперь остаток ведём локально,
+            # а с экрана читаем только если оценки нет совсем.
             real = None
-            try:
-                game.ui.refresh(retries=1)
-                real = game.ui.balance() or game.ui.balance_ocr()
-            except Exception:                    # noqa: BLE001
-                real = None
+            if bal_est is None:
+                try:
+                    game.ui.refresh(retries=1)
+                    real = game.ui.balance() or game.ui.balance_ocr()
+                except Exception:                # noqa: BLE001
+                    real = None
             if real is not None:
                 bal_est = real
             else:
@@ -762,11 +774,11 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
         state.setdefault("prizes", []).append({"date": today(), "title": prize, "cost": cost})
         state["spins_total"] = int(state.get("spins_total", 0)) + 1
         save_state(state)
-
-        img_after = screenshot()
-        if attempts_over(img_after):
-            log("• «ПОПЫТКИ НА СЕГОДНЯ ЗАКОНЧИЛИСЬ» — завершаю")
-            break
+        # Видно, сколько занимает наш собственный цикл и сколько — колесо:
+        # «выпало (N с)» — от начала итерации до приза, разница — остальное.
+        log(f"   · цикл {time.time() - t0:.1f} с (колесо/ожидание {waited:.1f} с)")
+        # Проверку «попытки закончились» больше не делаем отдельным кадром
+        # (+1.8 с на спин): в начале следующей итерации она и так первая.
 
     log(f"• спинов сделано: {spins}, потрачено морковок: {spent}")
     return 0

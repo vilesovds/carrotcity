@@ -53,6 +53,16 @@ IGNORE = {
 NUMERIC = re.compile(r"^[\d\s:.,%₽🥕+-]+$|^\d+\s*(из|дней|день|дня)\b", re.I)
 DATEISH = re.compile(r"^(до|с|от)\s+\d|\d+\s+(ноябр|декабр|январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр)", re.I)
 
+# Вёрстка переносит длинный заголовок карточки на вторую строку: «Посетите
+# раздел с товарами» / «для красивой улыбки». Берём продолжение по геометрии:
+# та же колонка, сразу под первой строкой (15 ноября без этого две разные
+# карточки получали один заголовок и одна из них пропускалась).
+CONT_DY = 95            # макс. вертикальный разрыв до второй строки, px
+CONT_DX = 160           # макс. сдвиг левого края между строками, px
+TITLE_MAX = 110         # длиннее заголовки в карточках не встречаются
+# «5 é», «5 7», «74» — награда и мусор от иконки, приклеенные к заголовку
+REWARD_TAIL = re.compile(r"\s+\d{1,3}(?:\s+\S{1,3})?$")
+
 # Заголовок карточки задания всегда начинается с глагола в повелительном
 # наклонении. По этому признаку OCR-фолбэк отличает заголовок от второй
 # строки того же заголовка, таймера и прочего текста списка.
@@ -86,6 +96,41 @@ def clean_title(text: str) -> str:
     if m and m.start() <= 12:
         t = t[m.start():]
     return re.sub(r"^[^A-Za-zА-Яа-яЁё]+", "", t).strip()
+
+
+def strip_reward(text: str) -> str:
+    """Срезать награду «5 🥕», приклеенную OCR-ом к заголовку карточки.
+
+    Пилюля награды стоит на одной строке с заголовком, и `psm 6` часто
+    сливает их в одну строку: «Посетите раздел с носками и 5 é»,
+    «Посетите раздел с товарами 5 7». Награда — это число (1–3 цифры) в
+    конце, за которым иногда остаётся 1–2 знака от морковки. Режем только
+    если перед числом остаётся осмысленный (≥12 символов) текст.
+    """
+    t = (text or "").strip()
+    for _ in range(2):
+        m = REWARD_TAIL.search(t)
+        if not m:
+            break
+        head = t[: m.start()].rstrip()
+        if len(flat(head)) < 12 or not re.search(r"[A-Za-zА-Яа-яЁё]$", head):
+            break
+        t = head
+    return t
+
+
+def _plain_line(line) -> bool:
+    """Строка, которая может продолжать заголовок (не таймер и не награда)."""
+    f = flat(line.text)
+    if len(f) < 4 or len(f) > 60:
+        return False
+    if f in IGNORE or NUMERIC.match(f) or DATEISH.match(f):
+        return False
+    if re.match(r"^\d{1,2}:\d{2}", f):
+        return False
+    if TITLE_VERBS.match(clean_title(line.text)):
+        return False                     # заголовок соседней карточки
+    return True
 
 
 def key_of(title: str) -> str:
@@ -185,18 +230,41 @@ def ocr_list(img) -> tuple[bool, list[dict]]:
 
 
 def _cards_from_lines(lines, top: int) -> list[dict]:
+    items = sorted(lines, key=lambda line: line.cy)
     cards: list[dict] = []
-    for line in lines:
+    for idx, line in enumerate(items):
         text = clean_title(line.text)
         if not text or not (30 <= line.h <= 300):
             continue
         if not TITLE_VERBS.match(flat(text)):
             continue
+        title = strip_reward(text)
+        # Вёрстка переносит длинный заголовок на вторую строку:
+        #   «Посетите раздел с товарами» / «для красивой улыбки».
+        # Без склейки все такие карточки получали ОДИН и тот же заголовок,
+        # и `_was_tried` считал вторую уже выполненной — 15 ноября так
+        # пропало задание «товары для красивой улыбки» (а `check_gone`
+        # по префиксу находил чужую карточку и писал «всё ещё в Активных»).
+        for nxt in items[idx + 1: idx + 3]:
+            dy = nxt.cy - line.cy
+            if dy > CONT_DY:
+                break
+            if dy < 8 or abs(nxt.x1 - line.x1) > CONT_DX:
+                continue                     # другая карточка / другая колонка
+            if not _plain_line(nxt):
+                continue                     # таймер, награда, заголовок рядом
+            tail = re.sub(r"^[^A-Za-zА-Яа-яЁё]+", "", nxt.text.strip()).strip()
+            if not tail:
+                continue
+            if len(flat(title)) + len(flat(tail)) > TITLE_MAX:
+                break
+            title = f"{title} {tail}".strip()
+            break
         y = line.cy + top
         if any(abs(y - c["y"]) < 120 for c in cards):      # та же карточка
             continue
-        cards.append({"title": text, "key": key_of(text), "x": line.cx,
-                      "y": y, "h": line.h, "visit": is_visit(text), "src": "ocr"})
+        cards.append({"title": title, "key": key_of(title), "x": line.cx,
+                      "y": y, "h": line.h, "visit": is_visit(title), "src": "ocr"})
     return cards
 
 

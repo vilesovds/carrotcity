@@ -34,8 +34,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import carrotcity_ocr as ocr  # noqa: E402
-from carrotcity import (CarrotCity, flat_label, load_state, save_state,  # noqa: E402
-                        screenshot, today)
+from carrotcity import (CarrotCity, adb, flat_label, load_state,  # noqa: E402
+                        save_state, screenshot, today)
 
 SPIN_LABEL = re.compile(r"^[^а-яёa-z]*по[йи]мат", re.I)   # надпись кнопки с начала строки
 COST_RE = re.compile(r"(?:за|[з3][аa])\s*([0-9]{1,3})", re.I)   # «за 7», OCR: «3A 7»
@@ -350,8 +350,24 @@ def bottom_marks(img) -> dict:
     }
 
 
+def cta_bands(img, y_from: float = 0.70, min_h: int = 90):
+    """Высокие жёлтые кнопки в нижней части экрана: [(центр_y, высота), …].
+
+    Высота ≥ 90 px отсекает «КУПИТЬ БИЛЕТ ЗА 55» (64–95 px) и мелкие полосы:
+    настоящий CTA спина — 160–183 px. Это пиксельная проверка (~2 мс), поэтому
+    ею можно опрашивать экран чаще, чем OCR-ом.
+    """
+    h = img.height
+    return [b for b in yellow_bands(img, min_h=min_h) if b[0] > h * y_from]
+
+
+def tap_at(x: int, y: int) -> None:
+    """Один тап по координатам (координаты берём из пикселей/OCR этого же кадра)."""
+    adb("shell", "input", "tap", str(int(x)), str(int(y)), timeout=15)
+
+
 def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
-                   start_timeout: float = 6.0):
+                   start_timeout: float = 6.0, tap_y: int | None = None):
     """Ждать завершения спина.
 
     НАЧАЛО — исчезла жёлтая кнопка внизу. Проверяем ПИКСЕЛИ, а не OCR: `read_button`
@@ -390,20 +406,41 @@ def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
 
     def cta_band(img) -> bool:
         """Есть ли внизу высокая жёлтая кнопка (CTA спина). ~2 мс."""
-        h = img.height
-        return any(b[0] > h * 0.70 and b[1] >= 90 for b in yellow_bands(img))
+        return bool(cta_bands(img))
 
     # --- фаза 1: старт (жёлтая кнопка внизу исчезла) ---
     started = False
     img = None
+    pending_cy: int | None = None      # новая кнопка, увиденная впервые
+    autotapped = False
     while time.time() - t0 < start_timeout:
         time.sleep(0.25)
         img = screenshot()
         if save_dir and time.time() - t0 - last_shot_at >= 1.2:
             save_shot(img, "старт")
-        if not cta_band(img):
+        bands = cta_bands(img)
+        if not bands:
             started = True
             break
+        cy = bands[0][0]
+        # Тап был по кнопке ЛИСТА ПРИЗА («ПОЙМАТЬ ЕЩЁ ЗА 7»): он только
+        # закрывает лист, а крутить надо уже с колеса. Как только внизу
+        # появилась другая высокая жёлтая кнопка (второй кадр подряд на том же
+        # месте), жмём её сразу — без повторного чтения экрана. 17 ноября 7 из
+        # 8 спинов проходили через «вращение не началось → повтор тапа» (+9 с
+        # на спин: ожидание 6.3 с + пауза + новый кадр + OCR).
+        if tap_y is not None and not autotapped and abs(cy - tap_y) > 70:
+            if pending_cy is not None and abs(cy - pending_cy) <= 20:
+                if save_dir:
+                    print(f"   [debug {time.time() - t0:5.1f}s] лист приза закрылся — "
+                          f"жму кнопку колеса @ ({img.width // 2},{cy})")
+                tap_at(img.width // 2, cy)
+                autotapped = True
+                tap_y = cy
+                time.sleep(0.2)
+            pending_cy = cy
+            continue
+        pending_cy = None
 
     if not started:
         return None, time.time() - t0, False, False
@@ -528,7 +565,7 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
             # «ВЕРНУТЬСЯ В ЛУКОШКО» / «ЗАКРЫТЬ» — экран выплаты после спина
             misses = 0
             game.log(f"• промежуточный экран: жму «{back['text'][:28]}» ({back['src']})")
-            game.ui.tap(back["x"], back["y"], wait=2.5)
+            game.ui.tap(back["x"], back["y"], wait=1.5)
             continue
         if lukoshko_screen(img):
             game.log("• мы уже в Лукошке, кнопка не читается — жду новый кадр")
@@ -545,16 +582,16 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
         tile = find_tile(img, "лукошко")
         if tile:
             game.log(f"• тап по плитке «Лукошко» (OCR: {tile.text[:24]!r} @ {tile.cx},{tile.cy})")
-            game.ui.tap(tile.cx, tile.cy, wait=5)
+            game.ui.tap(tile.cx, tile.cy, wait=1.5)
             continue
         a11y_tile = game.ui.find_label("лукошко")
         if a11y_tile:
             game.log("• тап по плитке «Лукошко» (a11y)")
-            game.ui.tap_node(a11y_tile, wait=5)
+            game.ui.tap_node(a11y_tile, wait=1.5)
             continue
         if game_main_screen(img):
             game.log("• главный экран игры, плитка не распознана — пробую координаты")
-            game.ui.tap(180, 1640, wait=5)
+            game.ui.tap(180, 1640, wait=2.0)
             continue
         if game.goto_morkovsk():
             continue
@@ -718,7 +755,8 @@ def run(max_spins: int, budget: int | None, apply: bool, free_only: bool = False
             log(f"• [debug] кадр до тапа: {debug_dir}/spin-{i:02d}-before.png "
                 f"(sig={sig_before[:8]}, кнопка @ {btn['x']},{btn['y']})")
         game.ui.tap(btn["x"], btn["y"], wait=0.35)
-        frame, waited, started, finished = wait_spin_done(save_dir=debug_dir)
+        frame, waited, started, finished = wait_spin_done(save_dir=debug_dir,
+                                                         tap_y=btn["y"])
         if not started:
             # Жёлтая кнопка внизу не исчезла — тап не сработал. Раньше такой
             # случай молча считался спином (и писал в state старый приз).

@@ -404,10 +404,6 @@ def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
         except Exception as exc:                     # noqa: BLE001
             print(f"   [debug] не смог сохранить кадр: {exc}")
 
-    def cta_band(img) -> bool:
-        """Есть ли внизу высокая жёлтая кнопка (CTA спина). ~2 мс."""
-        return bool(cta_bands(img))
-
     # --- фаза 1: старт (жёлтая кнопка внизу исчезла) ---
     started = False
     img = None
@@ -451,13 +447,30 @@ def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
     while time.time() - t0 < timeout:
         time.sleep(0.3)
         img = screenshot()
+        bands = cta_bands(img)
         # Быстрый предфильтр (пиксели, ~2 мс): кнопки приза жёлтые и высокие
         # (на живом кадре — полоса (2106,162)). OCR полосы (~1 с) запускаем
         # только когда такая кнопка есть, иначе раз в 2 с для «подробнее».
-        if cta_band(img) or time.time() - t0 - last_ocr >= 2.0:
+        if bands or time.time() - t0 - last_ocr >= 2.0:
             last_ocr = time.time() - t0
             marks = bottom_marks(img)
         else:
+            continue
+        # ЛИСТ ПРИЗА ЗАКРЫЛСЯ, ПОКАЗАЛОСЬ КОЛЕСО: внизу высокая кнопка на
+        # ДРУГОМ месте, и «ПОДРОБНЕЕ О ПРИЗЕ» нет. Тап по «ПОЙМАТЬ ЕЩЁ ЗА 7»
+        # только закрывает лист — крутить надо эту кнопку. Жмём сразу, иначе
+        # ждём таймаут 30 с, потом повторный тап (18 ноября так терялось
+        # ~30 с на каждый платный спин в этом прогоне).
+        if (tap_y is not None and not autotapped and bands
+                and abs(bands[0][0] - tap_y) > 70 and not marks["detail"]):
+            cy = bands[0][0]
+            if save_dir:
+                print(f"   [debug {time.time() - t0:5.1f}s] лист приза закрылся — "
+                      f"жму кнопку колеса @ ({img.width // 2},{cy})")
+            tap_at(img.width // 2, cy)
+            autotapped = True
+            tap_y = cy
+            time.sleep(0.2)
             continue
         if save_dir and (marks["detail"] or marks["return"] or marks["spin"]
                          or time.time() - t0 - last_shot_at >= 2.0):
@@ -475,6 +488,8 @@ def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
                       f"экран приза дорисовывался долго")
             return img, took, True, True
 
+    print(f"   · конец спина не распознан за {time.time() - t0:.0f} с "
+          f"(внизу было: «{marks['text'][:60]}»)")
     return img, time.time() - t0, True, False
 
 

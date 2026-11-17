@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import carrotcity_ocr as ocr  # noqa: E402
-from carrotcity import CarrotCity, Node, screenshot  # noqa: E402
+from carrotcity import CarrotCity, Node, promo_banner, screenshot  # noqa: E402
 
 VISIT_PREFIX = "посетите"
 # Кнопка листа бывает двух видов (9 ноября): «ПОСЕТИТЬ РАЗДЕЛ» и
@@ -373,6 +373,12 @@ def open_tasks_list(game, tries: int = 3, force: bool = False) -> bool:
     for i in range(1, tries + 1):
         if not force and read_list(game, allow_dump=False)[0]:
             return True                     # уже на списке (a11y или OCR)
+        if promo_banner(screenshot()):
+            # Рекламная шторка Ozon Банка поверх игры (17 ноября ломала и
+            # навигацию): закрываем и пробуем снова, тапы по плиткам не шлём.
+            game.log("• рекламная шторка (Ozon Банк) — закрываю")
+            game.dismiss_promo()
+            continue
         if game.ui.escape_fortunata():
             continue                        # были на «ФОРТУНАТЕ» — вернулись в игру
         tile = game_tile(game, "задания")
@@ -399,11 +405,11 @@ def open_tasks_list(game, tries: int = 3, force: bool = False) -> bool:
 
 
 def to_top(game) -> bool:
-    """Вернуть список заданий в начало (переоткрыть страницу).
+    """Вернуть список заданий в начало (переоткрыть страницу с нуля).
 
-    Оставлено для плана/отладки; в боевом прогоне список просматривается
-    в обе стороны (`scan_active`), потому что надёжно доехать до верха
-    прокруткой не получается.
+    Единственный механизм «к началу»: скан вверх больше не делается
+    (18 ноября убран второй проход — он тратил ~20–40 с за прогон),
+    поэтому после каждого выполненного задания список переоткрывается.
     """
     for _ in range(2):
         game.ui.back(wait=1.5)
@@ -504,31 +510,28 @@ def find_card(cards: list[dict], key: str) -> dict | None:
 def next_visit_card(game, tried: list, screens: int = 5) -> dict | None:
     """Первая видимая карточка «Посетите …», которой ещё не занимались.
 
-    Смотрим текущий экран, затем листаем ВНИЗ и (если не нашли) ВВЕРХ:
-    страница может стоять в любом месте, а доехать до верха прокруткой
-    не всегда получается. Координаты тапа — из этого же кадра.
+    Смотрим текущий экран и листаем ВНИЗ. Второй проход (вверх) убран
+    18 ноября: после каждого выполненного задания `to_top()` переоткрывает
+    список с начала, поэтому скан вверх — чистая потеря времени
+    (~20–40 с на прогон).
     """
-    for direction in ("down", "up"):
-        prev: list[tuple[str, int]] | None = None
-        for i in range(screens):
-            ok, cards, _src = read_list(game, allow_dump=(i == 0 and direction == "down"))
-            if not ok:
-                if i < 2 and direction == "down":    # возможно, открыт лист задания
-                    game.ui.back(wait=1.5)
-                    continue
-                break
-            for c in cards:
-                if c["visit"] and not _was_tried(c, tried):
-                    return c
-            state = [(c["title"], c["y"]) for c in cards]
-            if state == prev:
-                break                                # страница не двигается
-            prev = state
-            if direction == "down":
-                game.ui.scroll_down(1)
-            else:
-                game.ui.scroll_up(1)
-            game.ui.stale = True
+    prev: list[tuple[str, int]] | None = None
+    for i in range(screens):
+        ok, cards, _src = read_list(game, allow_dump=(i == 0))
+        if not ok:
+            if i < 2:                        # возможно, открыт лист задания
+                game.ui.back(wait=1.5)
+                continue
+            break
+        for c in cards:
+            if c["visit"] and not _was_tried(c, tried):
+                return c
+        state = [(c["title"], c["y"]) for c in cards]
+        if state == prev:
+            break                            # страница не двигается
+        prev = state
+        game.ui.scroll_down(1)
+        game.ui.stale = True
     return None
 
 
@@ -660,6 +663,9 @@ def run(max_tasks: int, apply: bool) -> int:
     if not open_tasks_list(game):
         print("✗ список заданий не открылся — ничего не делаю")
         return 2
+    # Список мог быть открыт на прокрученном месте: скан идёт только ВНИЗ,
+    # поэтому один раз гарантированно встаём в начало.
+    to_top(game)
 
     if not apply:
         # план: показать весь список (полный скан нужен только для отчёта)
@@ -681,22 +687,17 @@ def run(max_tasks: int, apply: bool) -> int:
     tried: list[dict] = []
     last_done: str | None = None
     iterations = 0
-    wrapped = False
     while stats["done"] + stats["skipped"] + stats["not-visit"] < max_tasks:
         iterations += 1
         if iterations > max_tasks * 3 + 3:
             print("слишком много итераций — останавливаюсь")
             break
         card = next_visit_card(game, tried)
-        if card is None and not wrapped and tried:
-            # могли пропустить карточку выше по списку — один раз поднимаемся в начало
-            wrapped = True
-            print("поднимаюсь в начало списка (второй проход)")
-            if not to_top(game):
-                print("список уже был в начале — заданий «Посетите» больше нет")
-                break
-            continue
         if card is None:
+            # Второго прохода по списку больше нет: после каждого выполненного
+            # задания `to_top()` и так переоткрывает список с начала, поэтому
+            # повторный скан (»поднимаюсь в начало списка (второй проход)»)
+            # только тратил время (~20–40 с за прогон).
             print("видимых заданий «Посетите» больше нет")
             break
         tried.append({"title": card["title"], "y": card["y"]})

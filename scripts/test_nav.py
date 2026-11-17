@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from PIL import Image                                    # noqa: E402
 
 import carrotcity_ocr                                     # noqa: E402
-from carrotcity import CarrotCity, bonus_modal_on, ocr_norm   # noqa: E402
+from carrotcity import CarrotCity, bonus_modal_on, ocr_norm, promo_banner   # noqa: E402
 from carrotcity_ocr import OcrLine                            # noqa: E402
 
 W, H = 1080, 2400
@@ -130,6 +130,30 @@ def main() -> int:
     ])
     res.append(check("страница товара → foreign",
                      cc.screen_kind(screen()), "foreign"))
+
+    # 8. Рекламная шторка Ozon Банка (17 ноября ломала навигацию, видео 15.11).
+    # Тексты с живого кадра: «350 морковок от Ozon», «платите любую покупку»,
+    # «За покупками» — шторка занимает нижнюю половину экрана.
+    fake_screen([
+        line("ozon банк", 1133),
+        line("350 морковок от Ozon", 1584),
+        line("платите любую покупку вне Ozon", 1819),
+        line("бecплатной картой и получите морковки", 1870),
+        line("За покупками", 2160),
+    ])
+    res.append(check("рекламная шторка → promo",
+                     cc.screen_kind(screen()), "promo"))
+    res.append(check("promo_banner видит шторку", promo_banner(screen()), True))
+
+    # 8b. Игровой экран Лукошка не считается шторкой.
+    fake_screen([
+        line("Морковск", 134),
+        line("ЛУКОШКО С ПРИЗАМИ", 254),
+        line("ПОЙМАТЬ ЗА 7", 1990),
+        line("Бесплатный приз можно поймать через", 2142),
+    ])
+    res.append(check("игра не путается со шторкой",
+                     promo_banner(screen()), False))
 
     print()
     print("все тесты прошли" if all(res) else "ЕСТЬ ПАДЕНИЯ")

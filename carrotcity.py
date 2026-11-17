@@ -923,7 +923,30 @@ PROFILE_MARKS = ("в службе доставки", "ждут отзыва", "�
 FOREIGN_MARKS = ("ozon travel", "авиабилеты", "в корзину", "купить сейчас",
                  "доставим", "билеты и отели", "оформить заказ",
                  "ozon банк", "ozon bank")    # «Финансы»/банк Ozon — чужой экран
+# Рекламная шторка «350 морковок от Ozon Банка» поверх главной. Появляется
+# сама через ~10 с после ПЕРВОГО за день запуска приложения и закрывает
+# половину экрана — 17 ноября из-за неё навигация в игру не смогла
+# определить экран и ушла в BACK/перезапуск до дедлайна.
+PROMO_MARKS = ("морковок от ozon", "платите любую покупку", "получите морковки",
+               "получите морков", "за покупками")
 GAME_CARD_MARKS = ("джекпот",)          # заголовок карточки входа в игру
+
+
+def promo_banner(img) -> bool:
+    """На экране рекламная шторка Ozon Банка («350 морковок от Ozon…»).
+
+    Читаем ТОЛЬКО нижнюю половину (шторка занимает 0.47…1.0 H) — один OCR
+    полосы, ~0.8 с. Сильные признаки взяты с живого кадра 15 ноября:
+    «350 морковок от Ozon», «платите любую покупку вне Ozon», «За покупками».
+    """
+    import carrotcity_ocr as ocr
+
+    h = img.height
+    band = img.crop((0, int(h * 0.42), img.width, h))
+    hits = sum(1 for line in ocr.ocr_best(band, psm=6)
+               if any(m in flat_label(line.text) for m in PROMO_MARKS))
+    return hits >= 2
+
 
 
 class CarrotCity:
@@ -1006,6 +1029,12 @@ class CarrotCity:
         ftext = " ".join(flat_label(line.text) for line in ocr.ocr_best(foot, psm=11))
         if "морковск" in htext:
             return "game"                   # подстраница игры (шапка «Морковск»)
+        # Рекламная шторка проверяется ДО главной/профиля: она перекрывает
+        # пол-экрана, и без этого 17 ноября экран считался «other» → BACK →
+        # реклама снова → перезапуск по кругу до дедлайна.
+        promo_hits = sum(1 for m in PROMO_MARKS if m in ftext or m in btext)
+        if promo_hits >= 2:
+            return "promo"
         if any(mark in htext or mark in btext for mark in OZON_HOME_MARKS):
             return "ozon_home"
         if any(mark in btext for mark in PROFILE_MARKS):
@@ -1040,6 +1069,29 @@ class CarrotCity:
                 return inside[0].cx, inside[0].cy
             return head.cx, head.cy + int(h * 0.01)
         return None
+
+    def dismiss_promo(self) -> bool:
+        """Закрыть рекламную шторку Ozon Банка (BACK → тап выше → свайп вниз).
+
+        Признак закрытия — `promo_banner()` больше не срабатывает.
+        """
+        if not promo_banner(screenshot()):
+            return True
+        self.log("• рекламная шторка (Ozon Банк) — закрываю BACK")
+        self.ui.back(wait=1.5)
+        if not promo_banner(screenshot()):
+            return True
+        # BACK не помог (шторка не отдаёт back): тап по затемнённой области
+        # выше шторки — стандартный способ закрытия bottom sheet.
+        self.log("• шторка не закрылась — тап выше неё")
+        self.ui.tap(self.ui.w // 2, int(self.ui.h * 0.28), wait=1.5)
+        if not promo_banner(screenshot()):
+            return True
+        self.log("• шторка всё ещё там — свайп вниз")
+        self.ui.swipe(self.ui.w // 2, int(self.ui.h * 0.55),
+                      self.ui.w // 2, int(self.ui.h * 0.97))
+        time.sleep(1.0)
+        return not promo_banner(screenshot())
 
     def goto_morkovsk(self, attempts: int = 8, max_seconds: float = 120.0) -> bool:
         """Довести приложение до главного экрана игры «Морковск».
@@ -1100,6 +1152,14 @@ class CarrotCity:
                               int(self.ui.h * self.OZON_PROFILE_TAB[1]))
                     self.log(f"• главная Ozon — жму «Мой Ozon» ({tx},{ty})")
                     self.ui.tap(tx, ty, wait=3)
+                self.ui.stale = True
+                continue
+
+            if kind == "promo":
+                if not self.dismiss_promo():
+                    self.log("• рекламную шторку не удалось закрыть — перезапускаю приложение")
+                    self.ui.restart_app()
+                    tries.clear()
                 self.ui.stale = True
                 continue
 

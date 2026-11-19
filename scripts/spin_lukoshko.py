@@ -427,9 +427,8 @@ def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
         # на спин: ожидание 6.3 с + пауза + новый кадр + OCR).
         if tap_y is not None and not autotapped and abs(cy - tap_y) > 70:
             if pending_cy is not None and abs(cy - pending_cy) <= 20:
-                if save_dir:
-                    print(f"   [debug {time.time() - t0:5.1f}s] лист приза закрылся — "
-                          f"жму кнопку колеса @ ({img.width // 2},{cy})")
+                print(f"   · лист приза закрылся — жму кнопку колеса @ "
+                      f"({img.width // 2},{cy}), {time.time() - t0:.1f} с")
                 tap_at(img.width // 2, cy)
                 autotapped = True
                 tap_y = cy
@@ -464,9 +463,8 @@ def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
         if (tap_y is not None and not autotapped and bands
                 and abs(bands[0][0] - tap_y) > 70 and not marks["detail"]):
             cy = bands[0][0]
-            if save_dir:
-                print(f"   [debug {time.time() - t0:5.1f}s] лист приза закрылся — "
-                      f"жму кнопку колеса @ ({img.width // 2},{cy})")
+            print(f"   · лист приза закрылся — жму кнопку колеса @ "
+                  f"({img.width // 2},{cy}), {time.time() - t0:.1f} с")
             tap_at(img.width // 2, cy)
             autotapped = True
             tap_y = cy

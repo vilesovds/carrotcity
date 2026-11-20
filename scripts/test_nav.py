@@ -155,6 +155,17 @@ def main() -> int:
     res.append(check("игра не путается со шторкой",
                      promo_banner(screen()), False))
 
+    # 9. Вкладка «Мой Ozon» ищется по прочитанному тексту, а не по координате.
+    # 20 ноября слепой тап (987,2193) попал в рекламную шторку Ozon Банка.
+    # fake_screen не учитывает кропы, поэтому проверяем сам факт находки:
+    # нет прочитанной подписи → None (и тогда слепой тап не делается).
+    fake_screen([line("Мой Ozon", 2194, x=901, h=60)])
+    res.append(check("подпись «Мой Ozon» читается в полосе навигации",
+                     cc.nav_tab_point(screen()) is not None, True))
+    fake_screen([line("Пункт Ozon", 120), line("Искать на Ozon", 279)])
+    res.append(check("нет подписи вкладки → None (слепой тап не делаем)",
+                     cc.nav_tab_point(screen()), None))
+
     print()
     print("все тесты прошли" if all(res) else "ЕСТЬ ПАДЕНИЯ")
     return 0 if all(res) else 1

@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import carrotcity_ocr as ocr  # noqa: E402
 from carrotcity import (CarrotCity, adb, flat_label, load_state,  # noqa: E402
+                        promo_banner,
                         save_state, screenshot, today)
 
 SPIN_LABEL = re.compile(r"^[^а-яёa-z]*по[йи]мат", re.I)   # надпись кнопки с начала строки
@@ -555,6 +556,11 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
     """Довести до экрана Лукошка: плитку ищем по OCR, координаты — последний резерв."""
     for _ in range(attempts):
         img = screenshot()
+        if promo_banner(img):
+            # Реклама Ozon Банка может вылезти и поверх игры (догоняет после старта).
+            game.log("• поверх экрана рекламная шторка (Ozon Банк) — закрываю")
+            game.dismiss_promo()
+            continue
         if game.ui.on_fortunata:
             # BACK с «ФОРТУНАТЫ» выкидывает в профиль Ozon (проверено 3 ноября),
             # поэтому выходим на главную игры осознанно: goto_morkovsk сам
@@ -604,7 +610,8 @@ def ensure_lukoshko(game, attempts: int = 4) -> bool:
             continue
         if game_main_screen(img):
             game.log("• главный экран игры, плитка не распознана — пробую координаты")
-            game.ui.tap(180, 1640, wait=2.0)
+            if game.tap_blind_ok():        # поверх могла вылезти реклама
+                game.ui.tap(180, 1640, wait=2.0)
             continue
         if game.goto_morkovsk():
             continue

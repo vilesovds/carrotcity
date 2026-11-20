@@ -391,7 +391,7 @@ def open_tasks_list(game, tries: int = 3, force: bool = False) -> bool:
             tile = game_tile(game, "задания")
             if tile:
                 game.ui.tap_node(tile, wait=2)
-            else:
+            elif game.tap_blind_ok():            # поверх могла вылезти реклама
                 game.ui.tap(374, 1640, wait=2)       # плитка «Задания» (AGENTS §8.2)
         else:
             return False

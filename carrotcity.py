@@ -927,8 +927,10 @@ FOREIGN_MARKS = ("ozon travel", "авиабилеты", "в корзину", "к
 # сама через ~10 с после ПЕРВОГО за день запуска приложения и закрывает
 # половину экрана — 17 ноября из-за неё навигация в игру не смогла
 # определить экран и ушла в BACK/перезапуск до дедлайна.
-PROMO_MARKS = ("морковок от ozon", "платите любую покупку", "получите морковки",
-               "получите морков", "за покупками")
+# Фразы только из этой рекламы (в игре таких нет): одного совпадения достаточно,
+# потому что шторка бывает прочитана частично (она выезжает).
+PROMO_MARKS = ("морковок от ozon", "платите любую покупку",
+               "бесплатной картой и получите", "шанс выиграть ценные")
 GAME_CARD_MARKS = ("джекпот",)          # заголовок карточки входа в игру
 
 
@@ -936,16 +938,18 @@ def promo_banner(img) -> bool:
     """На экране рекламная шторка Ozon Банка («350 морковок от Ozon…»).
 
     Читаем ТОЛЬКО нижнюю половину (шторка занимает 0.47…1.0 H) — один OCR
-    полосы, ~0.8 с. Сильные признаки взяты с живого кадра 15 ноября:
-    «350 морковок от Ozon», «платите любую покупку вне Ozon», «За покупками».
+    полосы, ~0.8 с. Достаточно ОДНОГО признака: 21 ноября шторка была на
+    экране, но прочиталась частично и старое правило (≥ 2 признака) её
+    пропускало.
     """
     import carrotcity_ocr as ocr
 
     h = img.height
     band = img.crop((0, int(h * 0.42), img.width, h))
-    hits = sum(1 for line in ocr.ocr_best(band, psm=6)
-               if any(m in flat_label(line.text) for m in PROMO_MARKS))
-    return hits >= 2
+    for line in ocr.ocr_best(band, psm=6):
+        if any(m in flat_label(line.text) for m in PROMO_MARKS):
+            return True
+    return False
 
 
 
@@ -1004,6 +1008,29 @@ class CarrotCity:
                 return line.cx, line.cy + top
         return None
 
+    def nav_strip_text(self, img=None) -> str:
+        """Текст нижней полосы навигации (0.86…0.96 H) — для диагностики."""
+        import carrotcity_ocr as ocr
+
+        img = img or screenshot()
+        top = int(img.height * 0.86)
+        band = img.crop((0, top, img.width, int(img.height * 0.96)))
+        txt = " ".join(flat_label(line.text) for line in ocr.ocr_best(band, psm=11))
+        return txt[:80]
+
+    def ozon_profile_tab_point(self, img=None):
+        """Точка вкладки «Мой Ozon»: a11y-узел, иначе OCR полосы навигации.
+
+        Слепой тап по координате (0.914·W, 0.914·H) убран: 20 ноября он попал
+        в рекламную шторку Ozon Банка, выехавшую поверх главной. OCR эту полосу
+        на живой главной часто не читает (мелкие серые подписи), поэтому None
+        здесь — нормальный ответ, и тап тогда просто не делается.
+        """
+        node = self.ui.find("Мой Ozon") or self.ui.find("мой ozon")
+        if node:
+            return node.center
+        return self.nav_tab_point(img)
+
     def tap_blind_ok(self) -> bool:
         """Можно ли сейчас жать «по памяти» — нет ли рекламы/чужого окна.
 
@@ -1032,13 +1059,16 @@ class CarrotCity:
         head = img.crop((0, 0, img.width, int(img.height * 0.28)))
         blob = " ".join(flat_label(line.text) for line in ocr.ocr_best(head, psm=6))
         if "искать на ozon" in blob or "пункт ozon" in blob:
-            pt = self.nav_tab_point(img)
+            pt = self.ozon_profile_tab_point(img)
             if pt is None:
-                self.log("• вкладка «Мой Ozon» не читается — закрываю оверлеи")
+                self.log(f"• вкладка «Мой Ozon» не найдена (внизу: "
+                         f"«{self.nav_strip_text(img)}») — не жму вслепую")
                 if promo_banner(img):
                     self.dismiss_promo()
                 else:
-                    self.ui.back(wait=2)
+                    self.ui.swipe(self.ui.w // 2, int(self.ui.h * 0.55),
+                                  self.ui.w // 2, int(self.ui.h * 0.95))
+                    time.sleep(1.0)
                 return True
             self.log(f"• главная Ozon без a11y — жму «Мой Ozon» {pt}")
             self.ui.tap(*pt, wait=3)
@@ -1089,7 +1119,7 @@ class CarrotCity:
         # пол-экрана, и без этого 17 ноября экран считался «other» → BACK →
         # реклама снова → перезапуск по кругу до дедлайна.
         promo_hits = sum(1 for m in PROMO_MARKS if m in ftext or m in btext)
-        if promo_hits >= 2:
+        if promo_hits >= 1:
             return "promo"
         if any(mark in htext or mark in btext for mark in OZON_HOME_MARKS):
             return "ozon_home"
@@ -1178,6 +1208,15 @@ class CarrotCity:
             self.ui.wake()
             img = screenshot()
 
+            # Реклама проверяется ПЕРВОЙ и на этом же кадре: a11y-узел «Мой Ozon»
+            # остаётся в дереве и под шторкой, поэтому тап по его координате всё
+            # равно попал бы в рекламу. Пока шторка на экране — тапов не делаем.
+            if promo_banner(img):
+                self.log("• рекламная шторка (Ozon Банк) — закрываю, тапов не делаю")
+                self.dismiss_promo()
+                self.ui.stale = True
+                continue
+
             if self.is_game_home(img):
                 self.log("• в «Морковске»")
                 state.pop("jackpot_tap_failed", None)
@@ -1197,12 +1236,11 @@ class CarrotCity:
                 continue
 
             if kind == "ozon_home":
-                # Сначала пробуем нативный узел «Мой Ozon», затем ЧИТАЕМ подпись
-                # вкладки OCR-ом. Слепой тап по координате убран: 20 ноября он
-                # попал в рекламную шторку Ozon Банка, выехавшую поверх главной.
+                # Вкладку ищем по a11y-узлу (там подпись в content-desc), затем
+                # OCR-ом полосы навигации. Слепой тап по координате убран:
+                # 20 ноября он попал в рекламную шторку Ozon Банка.
                 self.ui.refresh(retries=1)
-                node = self.ui.find("Мой Ozon") or self.ui.find("мой ozon")
-                pt = node.center if node else self.nav_tab_point(img)
+                pt = self.ozon_profile_tab_point(img)
                 if pt:
                     self.log(f"• главная Ozon — жму «Мой Ozon» {pt}")
                     self.ui.tap(*pt, wait=3)
@@ -1210,8 +1248,15 @@ class CarrotCity:
                     self.log("• поверх главной шторка Ozon Банка — закрываю")
                     self.dismiss_promo()
                 else:
-                    self.log("• вкладка «Мой Ozon» не читается — не жму вслепую, BACK")
-                    self.ui.back(wait=2)
+                    # Ни узла, ни прочитанной подписи: не жмём вслепую (20 ноября
+                    # такой тап попал в рекламу). Свайп вниз безопасен: на главной
+                    # он листает ленту в начало, а лист/шторку — закрывает.
+                    # В лог пишем, что было внизу — чтобы узнать рекламу в другой раз.
+                    self.log(f"• вкладка «Мой Ozon» не найдена (внизу: "
+                             f"«{self.nav_strip_text(img)}») — не жму вслепую, свайп вниз")
+                    self.ui.swipe(self.ui.w // 2, int(self.ui.h * 0.55),
+                                  self.ui.w // 2, int(self.ui.h * 0.95))
+                    time.sleep(1.0)
                 self.ui.stale = True
                 continue
 

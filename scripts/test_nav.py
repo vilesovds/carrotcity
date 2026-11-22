@@ -166,6 +166,30 @@ def main() -> int:
     res.append(check("нет подписи вкладки → None (слепой тап не делаем)",
                      cc.nav_tab_point(screen()), None))
 
+    # 10. Частично прочитанная шторка (21 ноября: на экране была, но старая
+    # проверка требовала ≥ 2 признака и её пропускала).
+    fake_screen([line("350 морковок от Ozon", 1584)])
+    res.append(check("шторка, прочитанная частично → promo",
+                     cc.screen_kind(screen()), "promo"))
+    res.append(check("одного признака хватает (promo_banner)",
+                     promo_banner(screen()), True))
+    # 10b. Экран заданий игры с вкладкой «За покупками» — НЕ реклама.
+    fake_screen([line("Морковск", 100), line("Активные Выполненные Архив", 757),
+                 line("За покупками", 700), line("5 морковок", 940)])
+    res.append(check("игра с вкладкой «За покупками» — не реклама",
+                     promo_banner(screen()), False))
+
+    # 11. Точка вкладки «Мой Ozon»: сначала a11y-узел, иначе OCR подписи;
+    # если ничего не прочиталось — None (слепой тап не делается, 20 ноября
+    # такой тап попал в рекламу).
+    cc.ui._nodes = []
+    fake_screen([line("Мой Ozon", 2194, x=901, h=60)])
+    res.append(check("точка вкладки находится (a11y пуст → OCR)",
+                     cc.ozon_profile_tab_point(screen()) is not None, True))
+    fake_screen([line("Трафарет для BGA XZZ", 2100), line("Профессиональный", 2150)])
+    res.append(check("подпись вкладки не читается → None (без слепого тапа)",
+                     cc.ozon_profile_tab_point(screen()), None))
+
     print()
     print("все тесты прошли" if all(res) else "ЕСТЬ ПАДЕНИЯ")
     return 0 if all(res) else 1

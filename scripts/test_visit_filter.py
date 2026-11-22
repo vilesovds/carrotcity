@@ -461,41 +461,40 @@ def test_list_cards_falls_back_to_ocr():
     print("ok: пустой a11y → карточки читаются OCR-ом")
 
 
-def bonus_card_image() -> Image.Image:
-    """Жёлтая карточка «Заходите в Морковск …» с синей кнопкой «ЗАБРАТЬ» справа."""
+def bonus_card_image(top: int = 860) -> Image.Image:
+    """Карточка «Заходите в Морковск …» с синей кнопкой «ЗАБРАТЬ» справа.
+
+    `top` — верх карточки: 22 ноября она уехала наверх (заголовок на y≈780).
+    """
     from PIL import ImageDraw, ImageFont
 
     img = Image.new("RGB", (1080, 2400), (255, 255, 255))
     d = ImageDraw.Draw(img)
-    d.rectangle([40, 860, 1040, 1230], fill=(255, 210, 80))            # карточка
+    d.rectangle([40, top, 1040, top + 370], fill=(255, 210, 80))       # карточка
     f = ImageFont.truetype(FONT, 48)
-    d.text((170, 890), "Заходите в Морковск", font=f, fill=(30, 30, 30))
-    d.text((170, 945), "каждый день и забирайте морковки", font=f, fill=(30, 30, 30))
-    d.rectangle([738, 895, 1014, 1015], fill=(16, 0, 128))             # кнопка
+    d.text((170, top + 30), "Заходите в Морковск", font=f, fill=(30, 30, 30))
+    d.text((170, top + 85), "каждый день и забирайте морковки", font=f, fill=(30, 30, 30))
+    d.rectangle([738, top + 35, 1014, top + 155], fill=(16, 0, 128))   # кнопка
     fbtn = ImageFont.truetype(FONT, 46)
     w = d.textlength("ЗАБРАТЬ", font=fbtn)
-    d.text((738 + (276 - w) / 2, 915), "ЗАБРАТЬ", font=fbtn, fill=(255, 255, 255))
+    d.text((738 + (276 - w) / 2, top + 55), "ЗАБРАТЬ", font=fbtn, fill=(255, 255, 255))
     return img
 
 
 def test_bonus_card_button_found():
-    """Кнопка «ЗАБРАТЬ» в карточке бонуса находится справа от заголовка."""
-    import carrotcity_ocr as ocr
+    """Кнопка «ЗАБРАТЬ» находится при любом положении карточки.
 
-    img = bonus_card_image()
-    title_y = None
-    for line in ocr.ocr_best(img.crop((0, 820, 1080, 1350)), psm=6):
-        if "заходите в морков" in vt.flat(line.text):
-            title_y = line.cy + 820
-            break
-    assert title_y is not None, "заголовок карточки не найден"
-    crop = img.crop((500, title_y - 40, 1080, title_y + 90))
-    found = [l for l in ocr.ocr_lines(crop, psm=7, upscale=4, threshold=150)
-             if "забрать" in vt.flat(l.text)]
-    assert found, "кнопка «ЗАБРАТЬ» не найдена"
-    x = found[0].cx + 500
-    assert 700 < x < 1050, x
-    print("ok: кнопка «ЗАБРАТЬ» в карточке бонуса находится по OCR")
+    22 ноября карточка уехала вверх (заголовок y≈780), а поиск был жёстко
+    в полосе 820…1350 — бонус не забирался три дня.
+    """
+    for top in (700, 860, 1000):
+        btn = vt._bonus_card_button(bonus_card_image(top))
+        assert btn, f"кнопка не найдена при top={top}"
+        assert 700 < btn["x"] < 1060, (top, btn)
+        assert top < btn["y"] < top + 220, (top, btn)
+    empty = Image.new("RGB", (1080, 2400), (255, 255, 255))
+    assert vt._bonus_card_button(empty) is None, "на пустом экране кнопки быть не должно"
+    print("ok: кнопка «ЗАБРАТЬ» находится при любом положении карточки бонуса")
 
 
 def two_line_tasks_image() -> Image.Image:

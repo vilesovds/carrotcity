@@ -302,6 +302,46 @@ def on_screen_list(game) -> bool:
     return read_list(game)[0]
 
 
+BONUS_TITLE = "заходите в морков"
+
+
+def _bonus_card_button(img) -> dict | None:
+    """Кнопка «ЗАБРАТЬ» в карточке «Заходите в Морковск …» — по OCR.
+
+    Положение карточки плавает: §17.6 — (876,955), 22 ноября — (876,822)
+    (заголовок на y≈780). Раньше полоса поиска была жёстко 820…1350, и после
+    переезда карточки бонус не находился вообще — три дня без бонуса.
+    Теперь полоса широкая (0.22…0.60 H), а кнопку читаем отдельным OCR правого
+    края карточки: надпись белая на синей кнопке, `psm 7` + `upscale 4` читает
+    её стабильно (проверено на живом экране).
+    """
+    top, bottom = int(img.height * 0.22), int(img.height * 0.60)
+    lines = ocr.ocr_best(img.crop((0, top, img.width, bottom)), psm=6)
+    title = next((l for l in lines if BONUS_TITLE in flat(l.text)), None)
+    if title is None:
+        return None
+    cy = title.cy + top
+    x0 = int(img.width * 0.62)
+    y0 = max(0, cy - 90)
+    # Надпись белая на синей кнопке: без бинаризации (threshold) tesseract
+    # на живом экране не читает её вовсе — проверено 22 ноября.
+    crop = img.crop((x0, y0, img.width, cy + 110))
+    for psm, up, th in ((7, 4, 150), (11, 3, None), (6, 3, None)):
+        for line in ocr.ocr_lines(crop, psm=psm, upscale=up, threshold=th):
+            if "забрать" in flat(line.text):
+                return {"x": line.cx + x0, "y": line.cy + y0, "src": "ocr"}
+    if "забер" in flat(title.text):          # кнопка склеена со строкой заголовка
+        return {"x": min(img.width - 60, title.x2 - 60), "y": cy, "src": "ocr-edge"}
+    return None
+
+
+def _bonus_card_present(img) -> bool:
+    """Есть ли на экране карточка «Заходите в Морковск …» (для диагностики)."""
+    top, bottom = int(img.height * 0.22), int(img.height * 0.60)
+    return any(BONUS_TITLE in flat(l.text)
+               for l in ocr.ocr_best(img.crop((0, top, img.width, bottom)), psm=6))
+
+
 def claim_bonus_card(game, apply: bool = True) -> str:
     """Ежедневный бонус из карточки «Заходите в Морковск …» в «Активных».
 
@@ -321,18 +361,12 @@ def claim_bonus_card(game, apply: bool = True) -> str:
     if node:
         btn = {"x": node.center[0], "y": node.center[1], "src": "a11y"}
     if btn is None:
-        title_y = None
-        for line in ocr.ocr_best(img.crop((0, 820, img.width, 1350)), psm=6):
-            if "заходите в морков" in flat(line.text):
-                title_y = line.cy + 820
-                break
-        if title_y:
-            crop = img.crop((500, title_y - 40, img.width, title_y + 90))
-            for line in ocr.ocr_lines(crop, psm=7, upscale=4, threshold=150):
-                if "забрать" in flat(line.text):
-                    btn = {"x": line.cx + 500, "y": line.cy + title_y - 40, "src": "ocr"}
-                    break
+        btn = _bonus_card_button(img)
     if btn is None:
+        if _bonus_card_present(img):
+            # Раньше это молча считалось «бонуса нет» — три дня бонус не
+            # забирался (22 ноября: карточка уехала наверх).
+            print("  ✗ карточка бонуса есть, но кнопка «ЗАБРАТЬ» не прочиталась")
         return "absent"
     print(f"  · ежедневный бонус (карточка): «ЗАБРАТЬ» @ ({btn['x']},{btn['y']}, {btn['src']})")
     if not apply:

@@ -918,6 +918,11 @@ VISIT_TASK = "Посетите раздел"
 # «Билеты / Ozon и отели» → открывался Ozon Travel. Теперь порядок проверок
 # строгий, а карточка игры ищется ТОЛЬКО по прочитанному тексту.
 OZON_HOME_MARKS = ("искать на ozon", "пункт ozon")
+# Шапка главной Ozon. 25 ноября адрес в шапке стал «Курьером: Дом2» вместо
+# «Пункт Ozon: ул. …» — без этого главная распознавалась как «other», и
+# навигация уходила в BACK/перезапуск до дедлайна. Проверяем ТОЛЬКО шапку:
+# в теле профиля есть «доставлен курьером», и профиль нельзя путать с главной.
+HOME_HEAD_MARKS = ("искать на ozon", "пункт ozon", "курьером")
 PROFILE_MARKS = ("в службе доставки", "ждут отзыва", "вы смотрели",
                  "ozon карта", "финансы", "джекпот")
 FOREIGN_MARKS = ("ozon travel", "авиабилеты", "в корзину", "купить сейчас",
@@ -1121,6 +1126,8 @@ class CarrotCity:
         promo_hits = sum(1 for m in PROMO_MARKS if m in ftext or m in btext)
         if promo_hits >= 1:
             return "promo"
+        if any(mark in htext for mark in HOME_HEAD_MARKS):
+            return "ozon_home"
         if any(mark in htext or mark in btext for mark in OZON_HOME_MARKS):
             return "ozon_home"
         if any(mark in btext for mark in PROFILE_MARKS):

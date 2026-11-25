@@ -295,14 +295,20 @@ def test_autotap_wheel_button_after_prize_sheet():
 
 
 def wheel_screen(show_button: bool = True) -> Image.Image:
-    """Экран колеса: тёмный фон, кнопка ниже (y≈1960), без «ПОДРОБНЕЕ О ПРИЗЕ»."""
+    """Экран колеса: тёмный фон, кнопка ниже (y≈1960), подпись «Бесплатный приз…».
+
+    Подпись важна: по ней код отличает колесо от экрана приза.
+    """
     img = Image.new("RGB", (1080, 2400), BG)
+    d = ImageDraw.Draw(img)
+    f = ImageFont.truetype(FONT, 40)
+    d.text((60, 2140), "Бесплатный приз можно поймать через 05:19:19", font=f,
+           fill=(230, 210, 255))
     if not show_button:
         return img
-    d = ImageDraw.Draw(img)
     d.rectangle([36, 1880, 1044, 2040], fill=YELLOW)
-    f = ImageFont.truetype(FONT, 62)
-    d.text((330, 1925), "ПОЙМАТЬ ЗА 7", font=f, fill=(38, 28, 8))
+    fb = ImageFont.truetype(FONT, 62)
+    d.text((330, 1925), "ПОЙМАТЬ ЗА 7", font=fb, fill=(38, 28, 8))
     return img
 
 
@@ -339,6 +345,86 @@ def test_autotap_in_phase2_after_sheet_closes():
     print("ok: в фазе 2 кнопка колеса нажимается сразу (без ожидания таймаута)")
 
 
+def test_carrot_prize_ends_by_button_without_detail():
+    """Приз-МОРКОВКИ: «ПОДРОБНЕЕ О ПРИЗЕ» не рисуют, есть только «ПОЙМАТЬ …».
+
+    Уточнение пользователя 22 ноября. Старое правило (detail И spin) в этом
+    случае ждало 30 с, потом «кнопка на месте» → повторный тап, т.е. приз
+    терялся, а следующий спин тратил попытку.
+    """
+    frames = [tall_button(2119),                      # лист приза (тап сюда)
+              Image.new("RGB", (1080, 2400), BG),     # колесо: кнопки нет
+              tall_button(2105, "ПОЙМАТЬ ЕЩЁ ЗА 7")]  # приз-морковки: только кнопка
+    left = list(frames)
+    taps = []
+
+    def fake_shot():
+        return left.pop(0) if len(left) > 1 else left[0]
+
+    old_shot, old_tap, old_min = sl.screenshot, sl.tap_at, sl.SPIN_MIN_SECONDS
+    sl.screenshot = fake_shot
+    sl.tap_at = lambda x, y: taps.append((x, y))
+    sl.SPIN_MIN_SECONDS = 1.0          # порог сокращён, чтобы тест был быстрым
+    try:
+        frame, took, started, finished = sl.wait_spin_done(
+            timeout=15, start_timeout=5, tap_y=2119)
+    finally:
+        sl.screenshot, sl.tap_at, sl.SPIN_MIN_SECONDS = old_shot, old_tap, old_min
+    assert started and finished, (started, finished)
+    assert took >= 1.0, f"конец засчитан раньше порога: {took:.1f} с"
+    assert not taps, f"лишний тап по призу: {taps}"
+    print("ok: приз-морковки — конец по кнопке «ПОЙМАТЬ» без «подробнее»")
+
+
+def test_prize_button_elsewhere_is_not_autotapped():
+    """Кнопка приза в другом месте НЕ должна «уезжать» в авто-тап.
+
+    Раньше авто-тап ловил любую высокую кнопку на другом месте до появления
+    «подробнее» — с призом-морковками это означало «забрать приз и сразу
+    начать следующий спин».
+    """
+    frames = [tall_button(2119),
+              Image.new("RGB", (1080, 2400), BG),
+              tall_button(1960, "ПОЙМАТЬ ЕЩЁ ЗА 7")]
+    left = list(frames)
+    taps = []
+
+    def fake_shot():
+        return left.pop(0) if len(left) > 1 else left[0]
+
+    old_shot, old_tap, old_min = sl.screenshot, sl.tap_at, sl.SPIN_MIN_SECONDS
+    sl.screenshot = fake_shot
+    sl.tap_at = lambda x, y: taps.append((x, y))
+    sl.SPIN_MIN_SECONDS = 1.0
+    try:
+        frame, took, started, finished = sl.wait_spin_done(
+            timeout=15, start_timeout=5, tap_y=2119)
+    finally:
+        sl.screenshot, sl.tap_at, sl.SPIN_MIN_SECONDS = old_shot, old_tap, old_min
+    assert started and finished, (started, finished)
+    assert not taps, f"авто-тап сработал на призе: {taps}"
+    print("ok: после порога кнопка приза в другом месте не тапается, а засчитывается")
+
+
+def test_bottom_marks_reads_button_via_narrow_band():
+    """Если общий OCR полосы не прочитал кнопку («= о <»), её читает узкая полоса.
+
+    22 ноября два спина так и висели 31 с: приз-морковки, «подробнее» нет,
+    а надпись «ПОЙМАТЬ ЕЩЁ ЗА 7» общий проход не увидел.
+    """
+    img = prize_screen(with_button=True)
+    old_best = sl.ocr.ocr_best
+    sl.ocr.ocr_best = lambda *a, **kw: []      # имитируем мусор вместо текста
+    try:
+        marks = sl.bottom_marks(img)
+    finally:
+        sl.ocr.ocr_best = old_best
+    assert marks["spin"], marks
+    assert not marks["detail"], marks
+    assert not marks["wheel"], marks
+    print("ok: кнопку «ПОЙМАТЬ» ловит узкий проход, даже когда общий не смог")
+
+
 def test_timer_label_is_not_that_button():
     """Подпись таймера «Бесплатный приз можно поймать через …» — не кнопка."""
     img = Image.new("RGB", (1080, 2400), BG)
@@ -365,6 +451,9 @@ if __name__ == "__main__":
     test_prize_quality_gate()
     test_spin_end_needs_button_back()
     test_wait_spin_done_ignores_old_prize_screen()
+    test_carrot_prize_ends_by_button_without_detail()
+    test_prize_button_elsewhere_is_not_autotapped()
+    test_bottom_marks_reads_button_via_narrow_band()
     test_autotap_wheel_button_after_prize_sheet()
     test_autotap_in_phase2_after_sheet_closes()
     test_timer_label_is_not_that_button()

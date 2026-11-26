@@ -31,6 +31,7 @@ def fake_screen(lines):
         # поэтому отдаём строки, чей cy попал в запрошенный кроп нельзя.
         return [l for l in lines if _inside(img, l)]
     carrotcity_ocr.ocr_best = _fake
+    carrotcity_ocr.ocr_lines = _fake          # promo_banner читает одним проходом
     return _fake
 
 

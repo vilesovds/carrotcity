@@ -161,14 +161,22 @@ def main() -> int:
     # 5) итог: баланс виден только на главной игры (не критично, если не вышло)
     try:
         game.goto_morkovsk(attempts=4)
-        game.ui.refresh(retries=2)
     except Exception:                                    # noqa: BLE001
         print("• баланс прочитать не удалось (игра не открылась)")
     bal = None
-    try:
-        bal = game.ui.balance()
-    except Exception:                                    # noqa: BLE001
-        print("• баланс не прочитался: скриншот/OCR не ответили")
+    # a11y на игровых экранах то дампится, то нет, а OCR иногда попадает на
+    # недорисованную шапку — поэтому 2–3 попытки с паузой (26 ноября итог
+    # печатал «не виден на этом экране», хотя баланс был на экране).
+    for _ in range(3):
+        try:
+            bal = game.ui.balance() if not game.ui.stale else None
+            if bal is None:
+                bal = game.ui.balance_ocr()
+        except Exception:                                # noqa: BLE001
+            bal = None
+        if bal is not None:
+            break
+        time.sleep(1.5)
     print("\n=== ИТОГ ===")
     for name, ok in results.items():
         print(f"  {'✓' if ok else '✗'} {name}")

@@ -445,10 +445,13 @@ class Ui:
     def balance(self) -> int | None:
         """Баланс морковок в шапке игры.
 
-        Два вида шапки (проверено 3 ноября):
+        Три вида шапки:
           * число слева от иконки `morkovka` (в дереве есть узел «morkovka»);
-          * иконки в дереве нет вообще — тогда баланс это единственное
-            крупное число в верхней полосе экрана (h ≥ 70, y < 320).
+          * иконки в дереве нет — берём единственное крупное число в верхней
+            полосе (после обновления 26 ноября пилюля сидит ниже: y ≈ 291…330,
+            поэтому границы y1 < 420 и h ≥ 40, а не 320/70);
+          * a11y не дампится вовсе (частый случай на игровых экранах) —
+            тогда `balance_ocr()`.
 
         Возвращает None, если шапки игры на экране нет — на экране приза и на
         главной Ozon баланс не показывается, и любое другое число (например
@@ -460,52 +463,65 @@ class Ui:
         )
         if icon is None:
             cands = [n for n in self._nodes
-                     if n.text.strip().isdigit() and n.h >= 70 and n.y1 < 320 and n.x1 > 120]
+                     if n.text.strip().isdigit() and n.h >= 40 and n.y1 < 420 and n.x1 > 120]
             if len(cands) == 1:
                 return int(cands[0].text.strip())
             # a11y на главной игры часто не дампится — читаем баланс OCR-ом
             return self.balance_ocr()
 
     def balance_ocr(self) -> int | None:
-        """Баланс морковок из шапки по OCR.
+        """Баланс морковок из шапки по OCR (пилюля «число + 🥕»).
 
-        Пилюля = число + оранжевая иконка-морковка. Читаем широкий кроп,
-        включающий иконку: `psm 8` + `upscale 4` + `threshold 180` даёт чистые
-        цифры («43’» → 43), а узкий кроп слева от иконки путает «43» с «45».
+        Иконку-морковку ищем ПО ЦВЕТУ в узкой полосе 0.05…0.15 H и берём только
+        КОМПАКТНОЕ пятно (≤ 100×110 px): после обновления 26 ноября пилюля
+        переехала (на главной игры y ≈ 184, на «ПОПЫТКИ ЗАКОНЧИЛИСЬ» y ≈ 305),
+        а по всей верхней трети уже лезут оранжевые украшения игры
+        (37 тыс. оранжевых пикселей одним пятном). Число читаем слева от иконки.
 
-        7 ноября здесь была грубая ошибка: OCR читал «4.5» (пробел/шум
-        превращался в точку), а регулярка брала ТОЛЬКО последнюю цифру →
-        баланс «5» вместо 43–57 (из-за этого `--until-done` решил, что
-        морковок нет). Теперь берём ВСЕ цифры строки.
+        7 ноября здесь была грубая ошибка: OCR читал «4.5», а регулярка брала
+        ТОЛЬКО последнюю цифру → баланс «5» вместо 43–57 (из-за этого
+        `--until-done` решил, что морковок нет). Теперь берём ВСЕ цифры
+        (`«2 710»` → 2710).
         """
+        import numpy as np
+
         import carrotcity_ocr as ocr
 
         img = screenshot()
         w, h = img.width, img.height
-        y0, y1 = int(h * 0.055), int(h * 0.105)
+        y0, y1 = int(h * 0.05), int(h * 0.15)
+        a = np.asarray(img.crop((0, y0, w, y1)).convert("RGB")).astype(int)
+        r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
+        m = (r > 200) & (g > 80) & (g < 180) & (b < 90)
 
-        # Положение иконки: оранжевое пятно справа от числа.
-        icon_x = None
-        try:
-            import numpy as np
-
-            strip = np.array(img.crop((0, y0, w, y1))).astype(int)
-            r, g, b = strip[:, :, 0], strip[:, :, 1], strip[:, :, 2]
-            orange = (r > 200) & (g > 80) & (g < 180) & (b < 90)
-            xs = np.where(orange)[1]
-            if len(xs) > 50:
-                icon_x = int(xs.min())
-        except Exception:                                # noqa: BLE001
-            icon_x = None
+        icons = []                       # (x1, y_abs_1, y_abs_2) компактных пятен
+        cols = np.where(m.sum(axis=0) > 2)[0]
+        groups, start_x, prev_x = [], None, None
+        for x in cols:
+            if start_x is None:
+                start_x = prev_x = int(x)
+                continue
+            if x - prev_x > 20:
+                groups.append((start_x, prev_x))
+                start_x = int(x)
+            prev_x = int(x)
+        if start_x is not None:
+            groups.append((start_x, prev_x))
+        for gx1, gx2 in groups:
+            seg = m[:, gx1:gx2 + 1]
+            ys = np.where(seg.sum(axis=1) > 0)[0]
+            if not len(ys):
+                continue
+            if gx2 - gx1 + 1 <= 100 and ys.max() - ys.min() + 1 <= 110:
+                icons.append((gx1, int(ys.min()) + y0, int(ys.max()) + y0))
 
         boxes = []
-        if icon_x:
-            # широкий кроп: число + иконка (иконка читается как мусор справа,
-            # цифры числа остаются первой группой)
-            boxes.append((max(0, icon_x - 200), y0, min(w, icon_x + 60), y1, 8, 4, 180))
+        for icon_x1, icon_y1, icon_y2 in icons:
+            x0 = max(0, icon_x1 - 300)
+            ty0, ty1 = max(0, icon_y1 - 25), min(h, icon_y2 + 25)
+            boxes.append((x0, ty0, icon_x1, ty1, 7, 4, 180))
+            boxes.append((x0, ty0, icon_x1, ty1, 7, 3, None))
         boxes.append((int(w * 0.32), y0, int(w * 0.62), y1, 8, 3, None))
-        if icon_x:
-            boxes.append((max(0, icon_x - 240), y0, max(0, icon_x - 6), y1, 8, 3, None))
 
         for x0, ty0, x1, ty1, psm, up, thr in boxes:
             for line in ocr.ocr_lines(img.crop((x0, ty0, x1, ty1)),
@@ -514,16 +530,6 @@ class Ui:
                 if digits and len(digits) <= 5:
                     return int(digits)
         return None
-        # допускаем «схлопнутые» узлы иконки: сравниваем по строке, а не по высоте
-        row = [
-            n
-            for n in self._nodes
-            if n.text.strip().isdigit() and abs(n.y1 - icon.y1) < 60 and n.x2 <= icon.x1 + 10
-        ]
-        if not row:
-            return None
-        nearest = max(row, key=lambda n: n.x1)
-        return int(nearest.text)
 
     # -- питание / блокировка --
     def wake(self, min_interval: float = 20.0) -> list[str]:
@@ -950,8 +956,10 @@ def promo_banner(img) -> bool:
     import carrotcity_ocr as ocr
 
     h = img.height
-    band = img.crop((0, int(h * 0.42), img.width, h))
-    for line in ocr.ocr_best(band, psm=6):
+    band = img.crop((0, int(h * 0.42), img.width, int(h * 0.92)))
+    # Одна полярность (тёмный текст на светлой шторке) и без `ocr_best`:
+    # на главной Ozon полный проход стоил 4–6 с, а этот — ~2 с.
+    for line in ocr.ocr_lines(band, psm=6):
         if any(m in flat_label(line.text) for m in PROMO_MARKS):
             return True
     return False
@@ -984,7 +992,9 @@ class CarrotCity:
             if self.ui.foreground() == APP_PACKAGE:
                 break
         time.sleep(2.0)                      # окно уже есть, но оно ещё рисуется
-        self.ui.refresh(retries=1)
+        # a11y-дамп на главной Ozon не даётся («could not get idle state»:
+        # бегущая лента) и стоит 10–15 с на попытку — не тратим его здесь.
+        self.ui.stale = True
         self.ui.wake()                       # чужие окна/шторка уведомлений
         self.dismiss_promo()                 # реклама Ozon Банка, если выехала
 
@@ -995,14 +1005,49 @@ class CarrotCity:
     # Координаты нижней навигации Ozon (проверены, AGENTS §3)
     OZON_PROFILE_TAB = (0.914, 0.914)      # «Мой Ozon», 1080×2400 → (987, 2194)
 
+    NAV_ICON_BAND = (0.895, 0.945)     # полоса иконок нижней навигации (доля H)
+    NAV_BAR_Y = 0.914                  # центр панели вкладок (доля H)
+
+    def nav_icons(self, img=None) -> list[int]:
+        """Центры иконок нижней навигации — по ПИКСЕЛЯМ, без a11y и OCR.
+
+        После обновления Ozon 19.45 `uiautomator dump` на главной стабильно
+        отдаёт «could not get idle state» (дерево пустое), а подписи вкладок
+        OCR не читает («m) a ® о»). Иконки при этом видны: 6 штук в ряд,
+        шаг ~179 px при ширине 1080 — их и ищем.
+        """
+        import numpy as np
+
+        img = img or screenshot()
+        a = np.asarray(img.convert("L")).astype(int)
+        y0 = int(img.height * self.NAV_ICON_BAND[0])
+        y1 = int(img.height * self.NAV_ICON_BAND[1])
+        cols = (a[y0:y1] < 180).sum(axis=0)
+        groups, start, prev = [], None, None
+        for x in np.where(cols >= 4)[0]:
+            if start is None:
+                start = prev = int(x)
+                continue
+            if x - prev > 14:
+                groups.append((start, prev))
+                start = int(x)
+            prev = int(x)
+        if start is not None:
+            groups.append((start, prev))
+        return [(g[0] + g[1]) // 2 for g in groups if 20 <= g[1] - g[0] <= 140]
+
     def nav_tab_point(self, img=None, name: str = "мой ozon"):
-        """Точка вкладки нижней навигации по ПРОЧИТАННОМУ тексту.
+        """Точка вкладки нижней навигации: OCR подписи, иначе позиция иконки.
 
         Нужна потому, что слепой тап по координате (0.914·W, 0.914·H) попадал
         в рекламную шторку Ozon Банка, если она выехала поверх главной
-        (20 ноября: «нажал на всплывшей рекламе»). Подписи вкладок в a11y лежат
-        в content-desc и на игровых экранах не дампятся, поэтому читаем OCR-ом
-        полосу навигации (0.86…0.96 H).
+        (20 ноября: «нажал на всплывшей рекламе»). Поэтому источник точки —
+        что-то ПРОЧИТАННОЕ или ИЗМЕРЕННОЕ на этом же кадре:
+
+          1) OCR подписи вкладки (мелкие серые подписи читаются редко);
+          2) позиция иконки в нижней панели (26 ноября: a11y на главной
+             перестал дампиться, а подписи OCR не читает — остаются иконки).
+             «Мой Ozon» — правая вкладка; берём центр последней иконки.
         """
         import carrotcity_ocr as ocr
 
@@ -1011,6 +1056,9 @@ class CarrotCity:
         for line in ocr.ocr_best(img.crop((0, top, img.width, int(img.height * 0.96))), psm=11):
             if name in flat_label(line.text):
                 return line.cx, line.cy + top
+        icons = self.nav_icons(img)
+        if len(icons) >= 4:                       # панель навигации на месте
+            return icons[-1], int(img.height * self.NAV_BAR_Y)
         return None
 
     def nav_strip_text(self, img=None) -> str:
@@ -1096,7 +1144,7 @@ class CarrotCity:
         """Главная игры: плитки в a11y или (если дамп не дался) по зрению."""
         return self.ui.on_game_home or self.ui.game_home_vision(img)
 
-    def screen_kind(self, img=None) -> str:
+    def screen_kind(self, img=None, game_checked: bool = False) -> str:
         """Что на экране: game | ozon_home | profile | foreign | other — по OCR.
 
         a11y на игровых экранах часто не дампится, поэтому «где мы» решаем
@@ -1109,15 +1157,28 @@ class CarrotCity:
         import carrotcity_ocr as ocr
 
         img = img or screenshot()
-        if self.is_game_home(img):
+        if not game_checked and self.is_game_home(img):
             return "game"
         h = img.height
         head = img.crop((0, int(h * 0.03), img.width, int(h * 0.13)))
         body = img.crop((0, int(h * 0.15), img.width, int(h * 0.62)))
         foot = img.crop((0, int(h * 0.60), img.width, int(h * 0.95)))
+
+        def band_text(band) -> str:
+            """Текст полосы: сначала один проход (тёмное на светлом), потом
+            `ocr_best` — если первый ничего не дал (тёмная тема/белый текст).
+
+            26 ноября на главной Ozon `ocr_best` по двум полосам стоил 8 с
+            (две полярности), а хватает одной — это половина времени навигации.
+            """
+            lines = ocr.ocr_lines(band, psm=11)
+            if not any(line.text.strip() for line in lines):
+                lines = ocr.ocr_best(band, psm=11)
+            return " ".join(flat_label(line.text) for line in lines)
+
         htext = " ".join(flat_label(line.text) for line in ocr.ocr_best(head, psm=11))
-        btext = " ".join(flat_label(line.text) for line in ocr.ocr_best(body, psm=11))
-        ftext = " ".join(flat_label(line.text) for line in ocr.ocr_best(foot, psm=11))
+        btext = band_text(body)
+        ftext = band_text(foot)
         if "морковск" in htext:
             return "game"                   # подстраница игры (шапка «Морковск»)
         # Рекламная шторка проверяется ДО главной/профиля: она перекрывает
@@ -1230,7 +1291,7 @@ class CarrotCity:
                 save_state(state)
                 return True
 
-            kind = self.screen_kind(img)
+            kind = self.screen_kind(img, game_checked=True)   # выше уже проверили
             tries[kind] = tries.get(kind, 0) + 1
             if tries[kind] > 3:
                 if restarts >= 2:
@@ -1243,10 +1304,12 @@ class CarrotCity:
                 continue
 
             if kind == "ozon_home":
-                # Вкладку ищем по a11y-узлу (там подпись в content-desc), затем
-                # OCR-ом полосы навигации. Слепой тап по координате убран:
-                # 20 ноября он попал в рекламную шторку Ozon Банка.
-                self.ui.refresh(retries=1)
+                # Вкладку ищем по a11y-узлу, затем по OCR подписи, затем по
+                # ИКОНКЕ в нижней панели (26 ноября дамп на главной перестал
+                # даваться вовсе, а подписи OCR не читает). Слепой тап по
+                # координате убран: 20 ноября он попал в рекламную шторку.
+                # `refresh` здесь не делаем — на анимированной главной дамп
+                # занимает 10–15 с и всегда проваливается.
                 pt = self.ozon_profile_tab_point(img)
                 if pt:
                     self.log(f"• главная Ozon — жму «Мой Ozon» {pt}")

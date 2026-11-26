@@ -1,6 +1,6 @@
 {
-  "spins_total": 275,
-  "free_spin_used_on": "2026-11-26",
+  "spins_total": 283,
+  "free_spin_used_on": "2026-11-27",
   "prizes": [
     {
       "date": "2026-11-02",
@@ -1346,8 +1346,48 @@
       "date": "2026-11-26",
       "title": "СКИДКА 15% НА ТЕХНИКУ SAMSUNG",
       "cost": 7
+    },
+    {
+      "date": "2026-11-27",
+      "title": "СКИДКА 15% НА ТОВАРЫ ДЛЯ КРАСИВОИ УЛЫБКИ",
+      "cost": 0
+    },
+    {
+      "date": "2026-11-27",
+      "title": "BOHEMIA СКИДКА 15% НА ПОСУДУ",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-27",
+      "title": "СКИДКА 23% HA ТЕХНИКУ REDMOND",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-27",
+      "title": "СКИДКА 20% НА ПОЛЕЗНЫЕ ДЕСЕРТЫ PROTEINREX",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-27",
+      "title": "СКИДКА 20% HA ОДЕЖДУ",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-27",
+      "title": "50 МИЛЬ OZON TRAVEL",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-27",
+      "title": "ДЛЯ ДОМА СКИДКА 20% НА ТОВАРЫ",
+      "cost": 7
+    },
+    {
+      "date": "2026-11-27",
+      "title": "faa C3 GLS * f => Bas PHARMACEUTICALS СКИДКА 20% НА",
+      "cost": 7
     }
   ],
   "spin_price": 7,
-  "balance": 189
+  "balance": 2710
 }

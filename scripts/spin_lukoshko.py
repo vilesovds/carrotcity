@@ -395,7 +395,7 @@ def tap_at(x: int, y: int) -> None:
 
 
 def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
-                   start_timeout: float = 6.0, tap_y: int | None = None):
+                   start_timeout: float = 9.0, tap_y: int | None = None):
     """Ждать завершения спина.
 
     НАЧАЛО — исчезла жёлтая кнопка внизу. Проверяем ПИКСЕЛИ, а не OCR: `read_button`
@@ -461,9 +461,14 @@ def wait_spin_done(timeout: float = 30.0, save_dir: str | None = None,
                 print(f"   · лист приза закрылся — жму кнопку колеса @ "
                       f"({img.width // 2},{cy}), {time.time() - t0:.1f} с")
                 tap_at(img.width // 2, cy)
-                autotapped = True
+                autotapped = True      # иначе фаза 2 нажмёт ту же кнопку ещё раз
                 tap_y = cy
-                time.sleep(0.2)
+                # Кнопку спина мы нажали сами — значит вращение запущено.
+                # Раньше продолжали ждать «исчезновения» кнопки и на живом
+                # колесе (28 ноября) ловили высокую жёлтую полосу анимации →
+                # «вращение не началось» → лишние тапы и потерянные спины.
+                started = True
+                break
             pending_cy = cy
             continue
         pending_cy = None

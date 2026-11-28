@@ -285,7 +285,7 @@ def test_autotap_wheel_button_after_prize_sheet():
     sl.tap_at = lambda x, y: taps.append((x, y))
     try:
         frame, took, started, finished = sl.wait_spin_done(
-            timeout=15, start_timeout=6, tap_y=2119)
+            timeout=15, start_timeout=9, tap_y=2119)
     finally:
         sl.screenshot, sl.tap_at = old_shot, old_tap
     assert started and finished, (started, finished)
@@ -425,6 +425,40 @@ def test_bottom_marks_reads_button_via_narrow_band():
     print("ok: кнопку «ПОЙМАТЬ» ловит узкий проход, даже когда общий не смог")
 
 
+def test_autotap_counts_as_started():
+    """После авто-тапа кнопки колеса спин СЧИТАЕТСЯ запущенным.
+
+    28 ноября: тап по кнопке колеса сделан, а фаза 1 продолжала ждать
+    «исчезновения» кнопки, видела высокую жёлтую полосу анимации колеса →
+    started=False → «вращение не началось» → лишние тапы и потерянный спин.
+    """
+    frames = [tall_button(2119),              # лист приза (тап сюда)
+              tall_button(2119),
+              tall_button(1960),              # кнопка колеса
+              tall_button(1960),              # авто-тап здесь
+              tall_button(1960),              # полоса «анимации» остаётся
+              prize_screen(with_button=True)] # приз с «подробнее»
+    left = list(frames)
+    taps = []
+
+    def fake_shot():
+        return left.pop(0) if len(left) > 1 else left[0]
+
+    old_shot, old_tap = sl.screenshot, sl.tap_at
+    sl.screenshot = fake_shot
+    sl.tap_at = lambda x, y: taps.append((x, y))
+    try:
+        frame, took, started, finished = sl.wait_spin_done(
+            timeout=15, start_timeout=9, tap_y=2119)
+    finally:
+        sl.screenshot, sl.tap_at = old_shot, old_tap
+    assert len(taps) == 1, f"кнопку колеса нажали {len(taps)} раз: {taps}"
+    assert abs(taps[0][1] - 1960) < 30, taps
+    assert started, "авто-тап не засчитан как старт спина"
+    assert finished, "конец спина не распознан"
+    print("ok: после авто-тапа колеса спин считается запущенным")
+
+
 def test_timer_label_is_not_that_button():
     """Подпись таймера «Бесплатный приз можно поймать через …» — не кнопка."""
     img = Image.new("RGB", (1080, 2400), BG)
@@ -456,5 +490,6 @@ if __name__ == "__main__":
     test_bottom_marks_reads_button_via_narrow_band()
     test_autotap_wheel_button_after_prize_sheet()
     test_autotap_in_phase2_after_sheet_closes()
+    test_autotap_counts_as_started()
     test_timer_label_is_not_that_button()
     print("все тесты прошли")

@@ -718,12 +718,18 @@ def dismiss_secure_overlay() -> bool:
     return True
 
 
-# Быстрый канал скриншота: `screencap` без PNG-кодирования на телефоне.
-# Замеры 15 ноября (OnePlus 9, 1080x2400): PNG (exec-out screencap -p) — 1.05 с,
-# сырой RGBA — 0.75 с. В цикле спинов скриншот берётся 5–6 раз за спин, поэтому
-# разница ~2 с/спин. Формат проверяем по заголовку (w, h, format=1/RGBA_8888);
-# если что-то не сходится — навсегда возвращаемся к PNG (он всегда работает).
+# Канал скриншота. Сырой RGBA (10.4 МБ) быстрее PNG, только если канал adb
+# реально быстрый: замеры 15 ноября — 0.75 с против 1.05 с. Но на плохом
+# кабеле/порте сырой поток становится катастрофой: 28 ноября он шёл ~10 с
+# (1 МБ/с), и весь прогон растянулся вдвое (навигация 121 с, задания 734 с,
+# спины по 43 с — «вращение не началось за 10.0 с» было ровно одним скриншотом).
+# Поэтому режим АДАПТИВНЫЙ и запоминается в state.json:
+#   * пробуем raw; если кадр пришёл дольше RAW_MAX_SECONDS — переключаемся на
+#     PNG и больше raw не трогаем (решение переживает перезапуск скрипта);
+#   * формат проверяем по заголовку (w, h, format=1/RGBA_8888).
+RAW_MAX_SECONDS = 2.5
 _RAW_SHOT_OK = True
+_SHOT_MODE: str | None = None          # None → ещё не знаем (читаем из state)
 
 
 def _screenshot_raw():
@@ -743,6 +749,35 @@ def _screenshot_raw():
         raise ValueError(f"raw screencap: неожидаемый формат w={w} h={h} fmt={fmt}")
     arr = np.frombuffer(buf[16:], dtype="uint8").reshape(h, w, 4)
     return Image.fromarray(np.ascontiguousarray(arr[:, :, :3]), "RGB")
+
+
+def _shot_mode() -> str:
+    """Режим скриншота: "raw" | "png" (кэшируется в state.json между запусками)."""
+    global _SHOT_MODE
+    if _SHOT_MODE is None:
+        forced = os.environ.get("CARROTCITY_SHOT_MODE", "").strip().lower()
+        if forced in ("raw", "png"):
+            _SHOT_MODE = forced      # ручная проверка канала: CARROTCITY_SHOT_MODE=raw
+            return _SHOT_MODE
+        try:
+            _SHOT_MODE = str(load_state().get("shot_mode") or "raw")
+        except Exception:                                # noqa: BLE001
+            _SHOT_MODE = "raw"
+    return _SHOT_MODE
+
+
+def _set_shot_mode(mode: str) -> None:
+    global _SHOT_MODE, _RAW_SHOT_OK
+    if _SHOT_MODE == mode:
+        return
+    _SHOT_MODE = mode
+    _RAW_SHOT_OK = mode == "raw"
+    try:
+        st = load_state()
+        st["shot_mode"] = mode
+        save_state(st)
+    except Exception:                                    # noqa: BLE001
+        pass
 
 
 def screenshot(tries: int = 3):
@@ -767,14 +802,21 @@ def screenshot(tries: int = 3):
         img.load()
         return img.convert("RGB")
 
+    if _shot_mode() == "png":
+        _RAW_SHOT_OK = False
     for i in range(tries):
         if _RAW_SHOT_OK:
+            t_raw = time.perf_counter()
             try:
                 img = _screenshot_raw()
                 if img is not None:
+                    took = time.perf_counter() - t_raw
+                    if took > RAW_MAX_SECONDS:
+                        # Канал медленный: сырые 10 МБ идут дольше PNG.
+                        _set_shot_mode("png")
                     return img
             except Exception:                    # noqa: BLE001 — канал не подошёл
-                _RAW_SHOT_OK = False
+                _set_shot_mode("png")
         raw = adb("exec-out", "screencap", "-p", binary=True)
         try:
             return _try(raw)

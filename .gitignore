@@ -1,8 +1,13 @@
-shots/*.png
-shots/*.jpg
-*.pyc
+# среда
+.venv/
 __pycache__/
-refs/tessdata/*.traineddata
+*.pyc
+
+# состояние прогонов и артефакты (личные данные — не публикуем)
+state.json
 logs/
-*.mp4
 shots/
+*.mp4
+
+# модели OCR скачиваются scripts/fetch_ocr_models.sh
+refs/tessdata/*.traineddata

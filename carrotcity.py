@@ -2,15 +2,18 @@
 """
 carrotcity — автоматизация игры «Морковск» в приложении Ozon (Android, adb).
 
-Что умеет:
-  status  — показать, что на экране, баланс морковок и доступные кнопки
-  nav     — довести приложение до экрана «Лукошко с призами»
-  tasks   — забрать ежедневный бонус и выполнить задания «Посетите раздел …»
-  spin    — крутить «Лукошко»: 1 бесплатный спин + платные по 7 морковок
-  all     — tasks + spin
+Здесь живёт библиотека (adb, скриншоты, a11y, навигация, баланс) и короткий CLI
+поверх актуальных сценариев из scripts/:
 
-Требования: adb в PATH, подключённый по USB телефон с включённой отладкой.
-Никаких сторонних pip-пакетов. Подробности и грабли — в AGENTS.md.
+  status  — что на экране, баланс морковок
+  nav     — довести приложение до экрана «Лукошко с призами»
+  tasks   — задания «Посетите раздел …»   (scripts/visit_tasks.py)
+  spin    — крутить «Лукошко»             (scripts/spin_lukoshko.py)
+  all     — полный прогон                 (scripts/daily.py)
+
+Требования: adb в PATH, телефон по USB с включённой отладкой, tesseract +
+локальные модели OCR (scripts/fetch_ocr_models.sh), пакеты из requirements.txt.
+Подробности, карта интерфейса и все грабли — в AGENTS.md.
 """
 
 from __future__ import annotations
@@ -1759,62 +1762,60 @@ def save_state(state: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Короткий CLI: тонкая обёртка над актуальными скриптами из scripts/.
+
+    Сами сценарии живут в scripts/daily.py / visit_tasks.py / spin_lukoshko.py:
+    старые методы класса (`claim_daily_bonus`, `do_visit_tasks`, `spin`, …) —
+    это код первых дней (a11y и координаты), он оставлен только как история.
+    """
     ap = argparse.ArgumentParser(description="Автоматизация игры «Морковск» в Ozon")
     ap.add_argument("command", choices=["status", "nav", "tasks", "spin", "all"])
-    ap.add_argument("--max-spins", type=int, default=10, help="максимум спинов Лукошка")
-    ap.add_argument("--min-keep", type=int, default=0, help="сколько морковок не тратить")
-    ap.add_argument("--limit-visits", type=int, default=10, help="максимум заданий «Посетите»")
+    ap.add_argument("--max-spins", type=int, default=30, help="максимум спинов Лукошка")
+    ap.add_argument("--max-tasks", type=int, default=10, help="максимум заданий «Посетите»")
     ap.add_argument("--dry-run", action="store_true", help="только показать, что будет сделано")
-    ap.add_argument("--vision", action="store_true",
-                    help="крутить Лукошко по цвету кнопки (надёжнее, когда uiautomator молчит)")
-    ap.add_argument("--keepalive", action="store_true",
-                    help="фоновые тапы против засыпания (обычно не нужно: см. --stay-awake)")
     args = ap.parse_args(argv)
 
     if not devices():
         print("✗ adb не видит телефон. Проверьте кабель, отладку по USB и `adb devices`.")
         return 2
 
-    game = CarrotCity(dry_run=args.dry_run)
-
     if args.command == "status":
-        game.status()
+        CarrotCity(dry_run=True).status()
         return 0
 
-    # экран обычно уже не гаснет: в «Для разработчиков» включено
-    # «Не выключать экран при зарядке» (stay_on_while_plugged_in=15)
-    keep = KeepAlive()
-    if args.keepalive:
-        keep.start()
-    try:
-        if args.command == "nav":
-            ok = game.goto_lukoshko()
-            print("✓ на экране Лукошка" if ok else "✗ не дошли до Лукошка")
-            return 0 if ok else 1
+    here = os.path.dirname(os.path.abspath(__file__))
 
-        if args.command == "tasks":
-            game.claim_daily_bonus()
-            game.do_visit_tasks(limit=args.limit_visits)
-            return 0
+    def run_script(name: str, *extra: str) -> int:
+        cmd = [sys.executable, os.path.join(here, "scripts", name), *extra]
+        return subprocess.call(cmd)
 
-        if args.command == "spin":
-            if args.vision:
-                n = game.spin_vision(max_spins=args.max_spins, dry_run=args.dry_run)
-                print(f"спинов выполнено: {n}")
-                return 0
-            prizes = game.spin(max_spins=args.max_spins, min_keep=args.min_keep)
-            print("призы: " + (", ".join(prizes) if prizes else "—"))
-            return 0
+    if args.command == "nav":
+        game = CarrotCity(dry_run=True)
+        if not game.goto_morkovsk():
+            print("✗ не смог сам открыть «Морковск»")
+            return 1
+        import importlib.util
 
-        if args.command == "all":
-            game.claim_daily_bonus()
-            game.do_visit_tasks(limit=args.limit_visits)
-            prizes = game.spin(max_spins=args.max_spins, min_keep=args.min_keep)
-            print("призы: " + (", ".join(prizes) if prizes else "—"))
+        spec = importlib.util.spec_from_file_location(
+            "spin_lukoshko", os.path.join(here, "scripts", "spin_lukoshko.py"))
+        spins = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(spins)
+        if spins.ensure_lukoshko(game):
+            print("✓ экран Лукошка открыт")
             return 0
-    finally:
-        keep.stop()
-    return 0
+        print("✗ не смог открыть «Лукошко с призами»")
+        return 1
+
+    if args.command == "tasks":
+        return run_script("visit_tasks.py", "--max", str(args.max_tasks),
+                          *([] if args.dry_run else ["--yes"]))
+
+    if args.command == "spin":
+        return run_script("spin_lukoshko.py", "--until-done",
+                          "--max", str(args.max_spins),
+                          *([] if args.dry_run else ["--yes"]))
+
+    return run_script("daily.py", *([] if not args.dry_run else ["--plan"]))
 
 
 if __name__ == "__main__":

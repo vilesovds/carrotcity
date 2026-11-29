@@ -25,7 +25,7 @@ for step in range(8):
     if j: print('тап по карточке Джекпот'); tapnode(j); time.sleep(4); continue
     l=find(ns,'лукошко')
     if l and 'Морковск' in xml: print('тап по Лукошко'); tapnode(l); time.sleep(5); continue
-    if 'Vilesov' in xml or 'Профиль' in xml:
+    if 'Профиль' in xml or 'Профиль' in xml:
         print('на профиле — скроллю вверх к джекпоту')
         sh('shell','input','swipe','540','700','540','1900','300'); time.sleep(2); continue
     print('не нашёл нужное, открываю профиль'); sh('shell','input','tap','979','2201'); time.sleep(4)

@@ -1,0 +1,3 @@
+# Python-зависимости. tesseract ставится системно (см. README).
+Pillow>=10
+numpy>=1.24

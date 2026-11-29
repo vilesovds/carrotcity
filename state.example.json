@@ -1,0 +1,10 @@
+{
+  "free_spin_used_on": "2026-01-01",
+  "spin_price": 7,
+  "spins_total": 0,
+  "balance": 0,
+  "shot_mode": "png",
+  "prizes": [
+    {"date": "2026-01-01", "title": "СКИДКА 20% НА ТОВАРЫ", "cost": 7}
+  ]
+}

@@ -76,7 +76,7 @@ length limit exceeded`. Это не баг скрипта: шлюз не при�
 
 | Что | Значение |
 |---|---|
-| Телефон | OnePlus 9, модель `LE2115`, серийник `5f252976` |
+| Телефон | OnePlus 9 (модель `LE2115`), серийник — см. `adb devices` |
 | Подключение | USB, отладка по USB включена, `adb devices` → `device` |
 | Экран | 1080 × 2400, портрет |
 | Хост | Manjaro/Arch, `adb` 1.0.41 (`android-tools`), есть `magick`/PIL |
@@ -291,35 +291,27 @@ python3 carrotcity.py all --vision --max-spins 2    # всё подряд
 
 ```
 carrotcity/
-├── AGENTS.md                  # этот файл
-├── carrotcity.py              # основной CLI (a11y + зрение)
-├── state.json                 # появляется после первого запуска
+├── README.md                  # как поставить и запустить (для новых людей)
+├── AGENTS.md                  # этот файл: журнал разработки и все грабли
+├── carrotcity.py              # библиотека (adb, скриншоты, a11y, навигация, баланс) + короткий CLI
+├── carrotcity_ocr.py          # OCR (tesseract + локальные модели из refs/tessdata)
+├── requirements.txt           # Pillow, numpy (tesseract ставится системно)
+├── state.example.json         # схема state.json; сам state.json — в .gitignore
+├── refs/tessdata/configs/tsv  # конфиг tesseract для --psm/tsv (модели качаются скриптом)
 ├── scripts/
-│   ├── run_spins.sh           # keep-alive + прогон спинов (историческое)
-│   ├── spins_explore.py       # исследовательский спиннер через a11y (рабочий,
-│   │                          #   но зависит от дампа: см. 2.2)
-│   ├── spins_v2_broken.py     # версия с багом «первый найденный узел»
-│   ├── spins_v2b.sh           # bash-вариант v2
-│   ├── spins_v1_broken.sh     # самый ранний набросок
-│   ├── nav_explore.py         # черновик навигации
-│   ├── nav_luk_v2.py          # навигация v2 (черновик)
-│   └── keepalive.sh           # фоновые тапы против засыпания
-│
-│   # задания «Посетите раздел»:
-│   ├── visit_tasks.py         # ГЛАВНЫЙ: фильтр по заголовку из a11y (§9)
-│   ├── test_visit_filter.py   # тесты фильтра без телефона
-│   └── visit_tasks_vision.py  # УСТАРЕЛО: тапал первую карточку без проверки
-│
-│   # спины в «Лукошке»:
-│   ├── spin_lukoshko.py       # кнопку ищем по тексту через OCR (§11)
-│   ├── test_spin_logic.py     # тесты: «КУПИТЬ БИЛЕТ» не кнопка спина, позиция не важна
+│   ├── daily.py               # ГЛАВНОЕ: навигация → бонус → задания → спины → итог
+│   ├── visit_tasks.py         # задания «Посетите раздел/страницу» (три фильтра)
+│   ├── spin_lukoshko.py       # спины в «Лукошке» (кнопка по тексту, конец по маркерам)
 │   ├── fetch_ocr_models.sh    # скачать rus/eng traineddata в refs/tessdata
-│   └── ../carrotcity_ocr.py   # модуль OCR (tesseract + локальные модели)
-│
-│   # против 413 (раздел 0):
+│   ├── run_tests.sh           # все тесты одной командой
+│   ├── test_nav.py            # тесты навигации (где мы на экране, вход в игру)
+│   ├── test_spin_logic.py     # тесты спинов (кнопки, цена, конец спина)
+│   ├── test_visit_filter.py   # тесты фильтра заданий
+│   ├── test_bonus.py          # тесты модалки ежедневного бонуса
 │   ├── ctxr.sh                # ctxr.sh 25 <cmd> — печатает только хвост вывода
 │   └── uidump.py              # компактный a11y-дамп ≤ 40 строк вместо XML
-└── shots/                     # под уменьшенные скриншоты (пусто)
+├── legacy/                    # ранние черновики (1–12), не использовать
+└── shots/, logs/, state.json  # артефакты прогонов (в git не попадают)
 ```
 
 ---
@@ -744,7 +736,7 @@ python3 scripts/test_spin_logic.py                   # 6 тестов, теле�
 | Ежедневный бонус | `carrotcity.py tasks` (модалка) | проверено 1 ноября; **2 ноября бонус забран вручную** через модалку |
 
 ### 13.2 Окружение (на момент записи)
-- Телефон `5f252976` (OnePlus 9, `LE2115`), `adb devices` → `device`,
+- Телефон OnePlus 9 (`LE2115`), `adb devices` → `device`,
   экран 1080×2400, время MSK `Mon Nov 2 02:03`.
 - Python — **только из venv**: `./.venv/bin/python` (в нём есть numpy/PIL).
   Системный `python3` тоже подходит для тестов, но лучше venv.
@@ -1085,7 +1077,7 @@ python3 scripts/test_spin_logic.py                   # 6 тестов, теле�
 ./.venv/bin/python scripts/daily.py --plan     # ничего не нажимать
 ./.venv/bin/python scripts/daily.py --only tasks
 # по расписанию (после 00:05 MSK):
-#   5 0 * * * cd /home/dmitry/git/carrotcity && ./.venv/bin/python scripts/daily.py >> logs/cron.log 2>&1
+#   5 0 * * * cd ~/carrotcity && ./.venv/bin/python scripts/daily.py >> logs/cron.log 2>&1
 ```
 
 Замеры 5 ноября (план): навигация 3 с, бонус 2 с, полный скан списка 48 с,

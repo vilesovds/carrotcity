@@ -18,7 +18,7 @@
 
 Лог пишется в logs/daily-YYYY-MM-DD.log (папка в .gitignore).
 Расписание (по желанию, после 00:05 MSK):
-    5 0 * * * cd /home/dmitry/git/carrotcity && ./.venv/bin/python scripts/daily.py >> logs/cron.log 2>&1
+    5 0 * * * cd ~/carrotcity && ./.venv/bin/python scripts/daily.py >> logs/cron.log 2>&1
 """
 
 from __future__ import annotations

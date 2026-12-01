@@ -45,6 +45,7 @@ AT_DUMP = 15        # uiautomator dump: нормальный ответ 2–3 с
 AT_CAP = 12         # screencap
 AT_INPUT = 15       # input tap/swipe/keyevent
 AT_DEFAULT = 30
+_ADB_MISSING = False      # уже пожаловались на отсутствие adb?
 
 
 def adb(*args: str, binary: bool = False, timeout: int | None = None):
@@ -62,6 +63,14 @@ def adb(*args: str, binary: bool = False, timeout: int | None = None):
         res = subprocess.run(cmd, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return b"" if binary else ""            # вызывающий код увидит пустоту
+    except OSError:
+        # adb не установлен или не в PATH: библиотека должна импортироваться и
+        # работать в тестах без телефона (на этом падал CI 1 декабря).
+        global _ADB_MISSING
+        if not _ADB_MISSING:
+            _ADB_MISSING = True
+            print("• adb не найден в PATH — работаю без телефона", flush=True)
+        return b"" if binary else ""
     if binary:
         return res.stdout
     return res.stdout.decode("utf-8", "replace")

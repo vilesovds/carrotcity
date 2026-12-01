@@ -1,0 +1,32 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  logic:
+    name: логика без телефона
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Системные зависимости (tesseract + шрифт для синтетических кадров)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr fonts-dejavu-core curl
+
+      - name: Python-зависимости
+        run: pip install -r requirements.txt
+
+      - name: Модели OCR (rus + eng)
+        run: scripts/fetch_ocr_models.sh
+
+      - name: Тесты
+        run: scripts/run_tests.sh

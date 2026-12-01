@@ -19,7 +19,13 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 import carrotcity as cc  # noqa: E402
 
-FONT = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
+_FONT_CANDIDATES = (
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",              # Arch/Manjaro
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",  # Debian/Ubuntu
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",           # Fedora
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",     # macOS
+)
+FONT = next((p for p in _FONT_CANDIDATES if os.path.exists(p)), _FONT_CANDIDATES[0])
 BG = (89, 27, 190)
 
 

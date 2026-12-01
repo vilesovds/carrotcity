@@ -1,5 +1,7 @@
 # carrotcity
 
+[![tests](https://github.com/vilesovds/carrotcity/actions/workflows/tests.yml/badge.svg)](https://github.com/vilesovds/carrotcity/actions/workflows/tests.yml)
+
 Автоматизация ежедневной рутины в игре «Морковск» приложения **Ozon** на Android
 через `adb`: забрать ежедневный бонус, выполнить задания «Посетите раздел …»
 (без покупок) и прокрутить «Лукошко с призами».

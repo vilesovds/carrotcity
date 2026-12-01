@@ -381,7 +381,13 @@ def test_do_visit_after_scroll():
 
 # --- OCR-фолбэк: список читается зрением, когда a11y пуст (3 ноября) --------
 
-FONT = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
+_FONT_CANDIDATES = (
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",              # Arch/Manjaro
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",  # Debian/Ubuntu
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",           # Fedora
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",     # macOS
+)
+FONT = next((p for p in _FONT_CANDIDATES if os.path.exists(p)), _FONT_CANDIDATES[0])
 TASKS = [
     ("Посетите раздел с книгами для детей", "5", "23:36:19"),
     ("Купите одежду и носки бренда Omsa", "7 500", "23:36:19"),

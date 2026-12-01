@@ -1508,13 +1508,23 @@ class CarrotCity:
             if node:
                 btn = {"x": node.center[0], "y": node.center[1], "src": "a11y"}
         if btn is None and bonus_modal_on(img):
-            crop = img.crop((0, int(img.height * 0.45), img.width, img.height))
-            line = next((l for l in ocr.ocr_best(crop, psm=6)
-                         if flat_label(l.text).startswith("забрать")), None)
+            top = int(img.height * 0.40)
+            crop = img.crop((0, top, img.width, img.height))
+            line = None
+            # Надпись может быть белой на цветной кнопке — тогда её читает
+            # только узкая полоса с бинаризацией (как «ЗАБРАТЬ» в карточке
+            # заданий). 1 декабря модалка нашлась, а кнопка — нет: бонус
+            # забрали карточкой, но навигация потратила цикл «закрыл-открыл».
+            for psm, up, th in ((6, 2, None), (7, 4, 150)):
+                line = next((l for l in ocr.ocr_lines(crop, psm=psm, upscale=up, threshold=th)
+                             if "забрать" in flat_label(l.text)), None)
+                if line is not None:
+                    break
             if line is not None:
-                btn = {"x": line.cx, "y": line.cy + int(img.height * 0.45), "src": "ocr"}
+                btn = {"x": line.cx, "y": line.cy + top, "src": "ocr"}
             else:
-                self.log("• модалка бонуса без «ЗАБРАТЬ» — видимо, уже забран")
+                self.log("• в модалке бонуса не читается «ЗАБРАТЬ» — закрываю, "
+                         "бонус доберу из карточки в заданиях")
                 self.close_bonus_modal()
                 return "absent"
         if btn is None:
